@@ -222,7 +222,7 @@ def cmd_wizard(args: argparse.Namespace) -> int:
             ip = input("IP колонки (можно оставить пустым): ").strip()
             ns = argparse.Namespace(home=args.home, music=path, device_host=ip or None,
                                     ha_port=8123, ma_port=8095, timezone=None,
-                                    whisper_model="small-int8", whisper_library="faster-whisper",
+                                    whisper_model="auto", whisper_library="onnx-asr",
                                     piper_voice="ru_RU-dmitri-medium")
             rc = cmd_server_init(ns)
             if rc != 0:
@@ -266,8 +266,8 @@ def build_parser() -> argparse.ArgumentParser:
     si.add_argument("--ha-port", type=int, default=8123)
     si.add_argument("--ma-port", type=int, default=8095)
     si.add_argument("--timezone", default=None, help="IANA-пояс (по умолчанию пояс компьютера)")
-    si.add_argument("--whisper-model", default="small-int8")
-    si.add_argument("--whisper-library", default="faster-whisper")
+    si.add_argument("--whisper-model", default="auto")
+    si.add_argument("--whisper-library", default="onnx-asr")
     si.add_argument("--piper-voice", default="ru_RU-dmitri-medium")
     si.set_defaults(func=cmd_server_init)
     su = ss.add_parser("up", help="Запустить контейнеры")

@@ -45,10 +45,11 @@ services:
     image: rhasspy/wyoming-whisper:latest
     restart: unless-stopped
     environment:
-      WYO_WHISPER_MODEL: ${WHISPER_MODEL:-small-int8}
+      WYO_WHISPER_MODEL: ${WHISPER_MODEL:-auto}
       WYO_WHISPER_LANGUAGE: ru
       WYO_WHISPER_URI: tcp://0.0.0.0:10300
-      WYO_WHISPER_STT_LIBRARY: ${WHISPER_LIBRARY:-faster-whisper}
+      WYO_WHISPER_STT_LIBRARY: ${WHISPER_LIBRARY:-onnx-asr}
+      WYO_WHISPER_ONNX_QUANTIZATION: ${WHISPER_ONNX_QUANTIZATION:-int8}
       # Some networks reset TLS to Hugging Face's xet CDN (us.aws.cdn.hf.co).
       # Plain HTTPS downloads work there, so avoid the xet transport.
       HF_HUB_DISABLE_XET: "1"
@@ -77,8 +78,8 @@ class Settings:
     ha_port: int = 8123
     ma_port: int = 8095
     tz: str = "UTC"
-    whisper_model: str = "small-int8"
-    whisper_library: str = "faster-whisper"
+    whisper_model: str = "auto"
+    whisper_library: str = "onnx-asr"
     piper_voice: str = "ru_RU-dmitri-medium"
 
 
@@ -155,8 +156,8 @@ def init_server(
     ha_port: int = 8123,
     ma_port: int = 8095,
     tz: str | None = None,
-    whisper_model: str = "small-int8",
-    whisper_library: str = "faster-whisper",
+    whisper_model: str = "auto",
+    whisper_library: str = "onnx-asr",
     piper_voice: str = "ru_RU-dmitri-medium",
 ) -> tuple[Settings, Path]:
     """Create settings, compose file and persistent server directories."""

@@ -77,7 +77,7 @@ mini1-voice server bootstrap
    - host `wyoming-whisper`, port `10300`;
    - host `wyoming-piper`, port `10200`.
 3. **Настройки → Голосовые ассистенты → Добавить ассистента**: язык `ru`, распознавание
-   faster-whisper `ru`, синтез Piper `ru_RU-dmitri-medium`, сделать предпочтительным.
+   GigaAM (onnx-asr) `ru`, синтез Piper `ru_RU-dmitri-medium`, сделать предпочтительным.
 4. **Добавить интеграцию → Pulsar** (после `mini1-voice server integration` и перезапуска HA).
 5. **Добавить интеграцию → ESPHome**: IP колонки, порт `6053`; ключ шифрования лежит в
    `/data/pulsar/api_key` (читается через ADB: `adb -s <серийник> shell cat
@@ -88,9 +88,10 @@ mini1-voice server bootstrap
 7. В настройках Music Assistant (Sendspin) добавьте IP колонки как manual discovery.
 8. В настройках Pulsar включите музыкальный навык и выберите плейлист из локальной библиотеки.
 
-На медленном CPU можно попробовать русскую GigaAM вместо Whisper:
-`mini1-voice server init --music ... --whisper-model auto --whisper-library onnx-asr`.
-Перед сменой остановите стек через `mini1-voice server down` и запустите `server up` снова.
+По умолчанию используется русская GigaAM (`--whisper-model auto --whisper-library onnx-asr`):
+она точнее распознаёт русские команды и на тестовом сервере была быстрее Whisper. Если нужен
+старый вариант: `mini1-voice server init --music ... --whisper-model small-int8
+--whisper-library faster-whisper`, затем `server down` и `server up`.
 
 ## Полезные проверки
 
