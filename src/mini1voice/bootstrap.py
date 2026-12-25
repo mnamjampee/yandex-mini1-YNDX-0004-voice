@@ -280,6 +280,12 @@ def bootstrap_server(home: Path, settings: Settings, *, admin_name: str = "Orion
         print(f"Создан владелец HA: {user} / {pwd}")
         print(f"Данные входа сохранены в {ha.admin_path}")
 
+    try:
+        ha.ws("config/core/update", {"time_zone": settings.tz})
+        print(f"Часовой пояс Home Assistant: {settings.tz}")
+    except BootstrapError as exc:
+        print(f"Предупреждение: не удалось установить часовой пояс: {exc}")
+
     added_whisper = ha.ensure_wyoming("faster-whisper", "wyoming-whisper", 10300, timeout=timeout)
     added_piper = ha.ensure_wyoming("piper", "wyoming-piper", 10200, timeout=timeout)
     print(f"Whisper: {'добавлен' if added_whisper else 'уже был'}; Piper: {'добавлен' if added_piper else 'уже был'}")
@@ -331,4 +337,3 @@ def bootstrap_server(home: Path, settings: Settings, *, admin_name: str = "Orion
         if speech:
             print("Проверка разговорного агента:", speech)
     print("Готово. Home Assistant:", ha.base)
-

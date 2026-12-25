@@ -4,17 +4,18 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mini1-voice-kit"
-version = "0.2.0"
+version = "0.3.0"
 description = "Local voice server, music and initial setup helpers for Yandex Station Mini 1 (YNDX-0004)"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "OrionLab" }]
 keywords = ["yandex-station", "yandex-mini", "home-assistant", "pulsar", "voice"]
-dependencies = ["requests>=2.31", "websockets>=12"]
+dependencies = ["requests>=2.31", "websockets>=12", "tzlocal>=5"]
 
 [project.scripts]
 mini1-voice = "mini1voice.cli:main"
+mini1-voice-gui = "mini1voice.gui:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

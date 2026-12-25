@@ -26,6 +26,30 @@ Music Assistant + Whisper/Piper на домашнем сервере.
 сеть, но нужного ESPHome/Pulsar-интерфейса на непрошитом устройстве не будет. Если root и Pulsar
 уже установлены, прошивать повторно не нужно — сразу переходите к быстрому старту.
 
+## Запуск в окне (Windows)
+
+Скачайте [ZIP с GitHub](https://github.com/mnamjampee/yandex-mini1-YNDX-0004-voice/archive/refs/heads/main.zip),
+распакуйте его и откройте папку, где лежит файл **`Start Mini1 Voice.cmd`**. Двойной щелчок по
+нему открывает окно программы. При первом запуске оно создаст локальное окружение `.venv` и
+установит зависимости (нужен интернет).
+
+В окне всё по шагам:
+
+1. **«Выбрать папку…»** — укажите папку с музыкой на этом компьютере.
+2. **«Найти колонку»** — программа найдёт Мини 1 в сети, покажет её IP и версию Pulsar.
+3. **«Запустить сервер»** — создаст настройки, запустит контейнеры и настроит Home Assistant
+   (владелец, Whisper/Piper, русский голосовой конвейер). При первом запуске скачиваются образы
+   и модели, это может занять несколько минут; ход виден в журнале.
+
+Логин и пароль созданного владельца Home Assistant появятся в журнале окна. Кнопка
+**«Открыть Home Assistant»** откроет браузер. Кнопка **«Остановить»** выключает контейнеры.
+Кнопка **«Прошить колонку…»** запускает Station Mini Root — она нужна только для ещё не
+подготовленной Мини 1; после рута и установки Pulsar её использовать не надо.
+
+Окно не требует нейросети или API-ключа: Whisper, Piper и встроенные команды Home Assistant
+работают локально. Остальные шаги (ESPHome, Music Assistant и `/media`) — в
+[docs/FIRST_RUN.md](docs/FIRST_RUN.md).
+
 ## Что умеет
 
 | Команда | Что делает |
@@ -38,6 +62,7 @@ Music Assistant + Whisper/Piper на домашнем сервере.
 | `mini1-voice server status` / `logs` / `down` | Состояние, журналы и остановка контейнеров. |
 | `mini1-voice flash` | Скачивает с GitHub и запускает официальный **Station Mini Root** для рутирования Мини 1. |
 | `mini1-voice wizard` | Простой текстовый мастер для тех же шагов. |
+| `Start Mini1 Voice.cmd` / `mini1-voice-gui` | То же самое в окне: выбор папки, поиск колонки, запуск сервера. |
 
 Голосовая часть работает локально: Home Assistant получает звук от Pulsar по ESPHome API, Whisper
 распознаёт русскую речь, Piper синтезирует ответ, а Music Assistant отдаёт музыку с диска.
@@ -76,7 +101,7 @@ Music Assistant + Whisper/Piper на домашнем сервере.
 > [«Сначала прошейте колонку»](#сначала-прошейте-колонку).
 
 ```powershell
-git clone https://github.com/mnamjampee/yandex-mini1-voice.git
+git clone https://github.com/mnamjampee/yandex-mini1-YNDX-0004-voice.git
 cd yandex-mini1-voice
 py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e .

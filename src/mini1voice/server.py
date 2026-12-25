@@ -75,7 +75,7 @@ class Settings:
     device_host: str = ""
     ha_port: int = 8123
     ma_port: int = 8095
-    tz: str = "Europe/Moscow"
+    tz: str = "UTC"
     whisper_model: str = "small-int8"
     whisper_library: str = "faster-whisper"
     piper_voice: str = "ru_RU-dmitri-medium"
@@ -113,6 +113,19 @@ def server_dir(home: Path) -> Path:
     return home / "server"
 
 
+def local_timezone_name() -> str:
+    """Best-effort IANA timezone of the local computer."""
+    try:
+        from tzlocal import get_localzone_name
+
+        name = get_localzone_name()
+        if name:
+            return str(name)
+    except Exception:
+        pass
+    return os.environ.get("TZ") or "UTC"
+
+
 def _quoted(value: str) -> str:
     if "\n" in value or "\r" in value:
         raise ValueError("newlines are not allowed in settings")
@@ -140,7 +153,7 @@ def init_server(
     device_host: str = "",
     ha_port: int = 8123,
     ma_port: int = 8095,
-    tz: str = "Europe/Moscow",
+    tz: str | None = None,
     whisper_model: str = "small-int8",
     whisper_library: str = "faster-whisper",
     piper_voice: str = "ru_RU-dmitri-medium",
@@ -154,6 +167,8 @@ def init_server(
             raise ValueError(f"{name} вне диапазона 1..65535")
     if ha_port == ma_port:
         raise ValueError("HA_PORT и MA_PORT должны различаться")
+    if tz is None:
+        tz = local_timezone_name()
     settings = Settings(
         music_dir=str(music),
         device_host=device_host.strip(),
@@ -197,7 +212,7 @@ def docker_available() -> tuple[bool, str]:
     return True, (result.stdout or result.stderr).strip()
 
 
-def run_compose(home: Path, args: list[str], *, timeout: int | None = None) -> subprocess.CompletedProcess[str]:
+def run_compose(home: Path, args: list[str], *, timeout: int | None = None, capture: bool = False) -> subprocess.CompletedProcess[str]:
     _settings, srv = ensure_server_files(home)
     docker = shutil.which("docker")
     if not docker:
@@ -207,6 +222,7 @@ def run_compose(home: Path, args: list[str], *, timeout: int | None = None) -> s
             [docker, "compose", *args],
             cwd=str(srv),
             text=True,
+            capture_output=capture,
             timeout=timeout,
         )
     except FileNotFoundError as exc:
