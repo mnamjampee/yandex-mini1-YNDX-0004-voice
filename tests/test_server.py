@@ -44,6 +44,7 @@ class ServerTests(unittest.TestCase):
             self.assertIn("read_only: true", COMPOSE_YAML)
             self.assertIn("wyoming-whisper", COMPOSE_YAML)
             self.assertIn("wyoming-piper", COMPOSE_YAML)
+            self.assertIn("HF_HUB_DISABLE_XET", COMPOSE_YAML)
 
     def test_validate_inputs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

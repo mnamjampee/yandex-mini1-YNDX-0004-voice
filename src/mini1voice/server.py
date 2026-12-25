@@ -48,6 +48,9 @@ services:
       WYO_WHISPER_LANGUAGE: ru
       WYO_WHISPER_URI: tcp://0.0.0.0:10300
       WYO_WHISPER_STT_LIBRARY: ${WHISPER_LIBRARY:-faster-whisper}
+      # Some networks reset TLS to Hugging Face's xet CDN (us.aws.cdn.hf.co).
+      # Plain HTTPS downloads work there, so avoid the xet transport.
+      HF_HUB_DISABLE_XET: "1"
     volumes:
       - ./whisper-data:/data
 

@@ -10,6 +10,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from . import __version__
+from .bootstrap import BootstrapError, bootstrap_server
 from .discovery import SERVICE_TYPES, discover, group_by_device
 from .flashing import FlashError, launch_root_tool
 from .server import (
@@ -147,6 +148,27 @@ def cmd_server_restart(args: argparse.Namespace) -> int:
     return run_compose(_get_home(args), ["restart", service]).returncode
 
 
+def cmd_server_bootstrap(args: argparse.Namespace) -> int:
+    home = _get_home(args)
+    settings = load_settings(home)
+    if settings is None:
+        print("Сначала выполните `mini1-voice server init --music <папка>`.", file=sys.stderr)
+        return 2
+    try:
+        bootstrap_server(
+            home,
+            settings,
+            admin_name=args.admin_name,
+            username=args.username,
+            password=args.password,
+            timeout=args.timeout,
+        )
+    except BootstrapError as exc:
+        print(f"Ошибка: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
     print(f"mini1-voice {__version__}")
     print(f"Python: {sys.version.split()[0]}")
@@ -260,6 +282,15 @@ def build_parser() -> argparse.ArgumentParser:
     sr = ss.add_parser("restart", help="Перезапустить сервис (по умолчанию homeassistant)")
     sr.add_argument("service", nargs="?")
     sr.set_defaults(func=cmd_server_restart)
+    sb = ss.add_parser(
+        "bootstrap",
+        help="Первичная настройка HA: владелец, Whisper/Piper и русский Assist-конвейер",
+    )
+    sb.add_argument("--admin-name", default="OrionLab")
+    sb.add_argument("--username", default="admin")
+    sb.add_argument("--password", help="Пароль нового владельца HA; без него будет сгенерирован")
+    sb.add_argument("--timeout", type=float, default=180.0)
+    sb.set_defaults(func=cmd_server_bootstrap)
     return parser
 
 
