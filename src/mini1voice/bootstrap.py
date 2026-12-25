@@ -36,7 +36,9 @@ class HA:
         while time.monotonic() < deadline:
             try:
                 r = self.session.get(self.base + "/api/onboarding", timeout=5)
-                if r.status_code == 200:
+                # HA removes this endpoint after onboarding; 404 still means
+                # the HTTP API is up (e.g. when bootstrap is run again later).
+                if r.status_code in (200, 404):
                     return
                 last = f"HTTP {r.status_code}"
             except requests.RequestException as exc:
@@ -125,7 +127,12 @@ class HA:
         return username, password
 
     def finish_onboarding(self) -> None:
-        status = self.onboarding()
+        r = self.session.get(self.base + "/api/onboarding", timeout=15)
+        if r.status_code == 404:
+            return  # already onboarded
+        if r.status_code != 200:
+            raise BootstrapError(f"GET /api/onboarding: HTTP {r.status_code}: {r.text[:200]}")
+        status = r.json()
         done = {step["step"]: step["done"] for step in status}
         if not done.get("user"):
             raise BootstrapError("владелец HA ещё не создан")

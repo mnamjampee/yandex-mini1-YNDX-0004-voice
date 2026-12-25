@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mini1-voice-kit"
-version = "0.3.0"
+version = "0.4.0"
 description = "Local voice server, music and initial setup helpers for Yandex Station Mini 1 (YNDX-0004)"
 readme = "README.md"
 requires-python = ">=3.10"

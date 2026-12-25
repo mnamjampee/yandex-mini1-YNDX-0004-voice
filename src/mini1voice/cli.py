@@ -11,6 +11,7 @@ from pathlib import Path
 
 from . import __version__
 from .bootstrap import BootstrapError, bootstrap_server
+from .provision import ProvisionError, provision_local
 from .discovery import SERVICE_TYPES, discover, group_by_device
 from .flashing import FlashError, launch_root_tool
 from .server import (
@@ -163,7 +164,11 @@ def cmd_server_bootstrap(args: argparse.Namespace) -> int:
             password=args.password,
             timeout=args.timeout,
         )
-    except BootstrapError as exc:
+        if settings.device_host:
+            provision_local(home, settings, timeout=args.timeout)
+        else:
+            print("IP колонки не указан — пропускаю автоматическое подключение колонки.")
+    except (BootstrapError, ProvisionError) as exc:
         print(f"Ошибка: {exc}", file=sys.stderr)
         return 2
     return 0

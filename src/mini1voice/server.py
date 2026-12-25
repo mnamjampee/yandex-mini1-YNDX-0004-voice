@@ -24,7 +24,8 @@ services:
     environment:
       TZ: "${MINI1VOICE_TZ:-Europe/Moscow}"
     ports:
-      - "127.0.0.1:${HA_PORT:-8123}:8123"
+      # The speaker must fetch TTS and call HA volume services over LAN.
+      - "${HA_BIND:-0.0.0.0}:${HA_PORT:-8123}:8123"
     volumes:
       - ./ha-config:/config
 

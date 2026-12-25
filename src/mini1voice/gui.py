@@ -21,6 +21,7 @@ from . import __version__
 from .bootstrap import BootstrapError, bootstrap_server
 from .discovery import discover, group_by_device
 from .flashing import FlashError, launch_root_tool
+from .provision import provision_local
 from .server import (
     app_home,
     docker_available,
@@ -311,6 +312,8 @@ class App:
                 raise RuntimeError("docker compose up завершился с ошибкой")
             print("Контейнеры запущены. Настраиваю Home Assistant…", flush=True)
             bootstrap_server(self.home, settings, timeout=300)
+            print("Настраиваю Music Assistant и подключаю колонку…", flush=True)
+            provision_local(self.home, settings, timeout=300)
             print("Готово. Сервер запущен.", flush=True)
             return settings
 

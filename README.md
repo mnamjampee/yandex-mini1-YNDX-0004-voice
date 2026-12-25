@@ -37,9 +37,11 @@ Music Assistant + Whisper/Piper на домашнем сервере.
 
 1. **«Выбрать папку…»** — укажите папку с музыкой на этом компьютере.
 2. **«Найти колонку»** — программа найдёт Мини 1 в сети, покажет её IP и версию Pulsar.
-3. **«Запустить сервер»** — создаст настройки, запустит контейнеры и настроит Home Assistant
-   (владелец, Whisper/Piper, русский голосовой конвейер). При первом запуске скачиваются образы
-   и модели, это может занять несколько минут; ход виден в журнале.
+3. **«Запустить сервер»** — создаст настройки, запустит контейнеры, настроит Home Assistant
+   и сам подключит уже настроенную колонку к локальному серверу: добавит её по ESPHome,
+   создаст администратора Music Assistant, подключит выбранную папку как `/media`, привяжет
+   комнату и включит музыкальный навык Pulsar. При первом запуске скачиваются образы и модели,
+   это может занять несколько минут; ход виден в журнале.
 
 Логин и пароль созданного владельца Home Assistant появятся в журнале окна. Кнопка
 **«Открыть Home Assistant»** откроет браузер. Кнопка **«Остановить»** выключает контейнеры.
@@ -47,8 +49,9 @@ Music Assistant + Whisper/Piper на домашнем сервере.
 подготовленной Мини 1; после рута и установки Pulsar её использовать не надо.
 
 Окно не требует нейросети или API-ключа: Whisper, Piper и встроенные команды Home Assistant
-работают локально. Остальные шаги (ESPHome, Music Assistant и `/media`) — в
-[docs/FIRST_RUN.md](docs/FIRST_RUN.md).
+работают локально. Для чтения ключа ESPHome программа должна достучаться до Pulsar по SSH
+root или ADB; если оба канала закрыты, появится понятная ошибка. После автоматической настройки
+можно сразу сказать: **«Алиса, включи музыку»**.
 
 ## Что умеет
 
@@ -57,7 +60,7 @@ Music Assistant + Whisper/Piper на домашнем сервере.
 | `mini1-voice discover` | Ищет колонки в локальной сети через mDNS (`_esphomelib._tcp`, `_sendspin._tcp`), показывает IP, порты и версию Pulsar. |
 | `mini1-voice server init --music <папка>` | Запоминает папку с музыкой и создаёт `compose.yaml` для Home Assistant, Music Assistant, Wyoming Whisper и Wyoming Piper. |
 | `mini1-voice server up` | Поднимает локальный Docker-стек. Папка с музыкой подключается в Music Assistant как `/media` только для чтения. |
-| `mini1-voice server bootstrap` | Создаёт владельца HA, подключает Whisper/Piper по Wyoming и собирает русский голосовой конвейер Assist. |
+| `mini1-voice server bootstrap` | Создаёт владельца HA, подключает Whisper/Piper, собирает голосовой конвейер и полностью подключает настроенную колонку с её Music Assistant. |
 | `mini1-voice server integration` | Скачивает и кладёт в Home Assistant официальную пользовательскую интеграцию Pulsar. |
 | `mini1-voice server status` / `logs` / `down` | Состояние, журналы и остановка контейнеров. |
 | `mini1-voice flash` | Скачивает с GitHub и запускает официальный **Station Mini Root** для рутирования Мини 1. |
@@ -66,7 +69,9 @@ Music Assistant + Whisper/Piper на домашнем сервере.
 
 Голосовая часть работает локально: Home Assistant получает звук от Pulsar по ESPHome API, Whisper
 распознаёт русскую речь, Piper синтезирует ответ, а Music Assistant отдаёт музыку с диска.
-По умолчанию сервисы слушают только `127.0.0.1`; наружу ничего не публикуется.
+Music Assistant слушает только `127.0.0.1:8095`; Home Assistant слушает `0.0.0.0:8123`,
+потому что колонка должна получать с него TTS и вызывать сервисы громкости. Не публикуйте
+порты в интернет.
 
 ## Что уже проверено
 
@@ -77,13 +82,17 @@ Music Assistant + Whisper/Piper на домашнем сервере.
 - 9 юнит-тестов: разбор mDNS, конфигурация, генерация compose, проверка архива Station Mini Root.
 - Полный `server bootstrap` проверен на чистом HA: создание владельца, добавление Whisper и
   Piper, создание русского конвейера и тест ответа «Который час? → 15:27».
+- На реальной настроенной Мини 1 автоматический `server bootstrap` добавил Pulsar и Music
+  Assistant в локальный HA, нашёл колонку через Sendspin, включил музыкальный навык и запустил
+  треки из выбранной папки. Повторный запуск ничего не дублирует.
 - Для Whisper модель на тестовом ПК была взята из готового кэша: провайдер резал TLS к CDN
   Hugging Face. В compose отключён транспорт xet (`HF_HUB_DISABLE_XET=1`); на сети с доступным
   CDN модель скачивается сама.
 
-**Что пока вручную:** подключение колонки через ESPHome, интеграция Music Assistant, добавление
-папки `/media` в MA, а также интеграция Pulsar и выбор плейлиста. Это описано в
-[docs/FIRST_RUN.md](docs/FIRST_RUN.md).
+**Что учесть:** голос Pulsar отдаёт тому Home Assistant, который подписался на него последним.
+Локальный HA подключается последним и забирает управление. Если в старом HA остаётся включённым
+ESPHome, после его переподключения он может снова вернуть голос себе — в старом HA этот
+ESPHome-коннект стоит отключить. Подробнее — в [docs/FIRST_RUN.md](docs/FIRST_RUN.md).
 
 ## Требования
 
@@ -102,7 +111,7 @@ Music Assistant + Whisper/Piper на домашнем сервере.
 
 ```powershell
 git clone https://github.com/mnamjampee/yandex-mini1-YNDX-0004-voice.git
-cd yandex-mini1-voice
+cd yandex-mini1-YNDX-0004-voice
 py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e .
 
@@ -115,12 +124,8 @@ py -3 -m venv .venv
 # 3. Поднять локальный сервер
 .\.venv\Scripts\mini1-voice.exe server up
 
-# 4. Автоматически настроить владельца HA, Whisper/Piper и голосовой конвейер
+# 4. Полностью настроить HA, Music Assistant и подключить колонку
 .\.venv\Scripts\mini1-voice.exe server bootstrap
-
-# 5. Поставить интеграцию Pulsar в Home Assistant
-.\.venv\Scripts\mini1-voice.exe server integration
-.\.venv\Scripts\mini1-voice.exe server restart homeassistant
 ```
 
 После этого откройте:
@@ -129,9 +134,8 @@ py -3 -m venv .venv
 - **Music Assistant** — http://127.0.0.1:8095
 
 `server bootstrap` печатает логин/пароль созданного владельца HA и сохраняет их в
-`%USERPROFILE%\.mini1voice\ha-admin.json`. Дальше следуйте
-[docs/FIRST_RUN.md](docs/FIRST_RUN.md): подключение ESPHome, Music Assistant и выбор источника
-`/media`.
+`%USERPROFILE%\.mini1voice\ha-admin.json`. Он же скачивает интеграцию Pulsar, настраивает
+Music Assistant и ESPHome. Ручные шаги и проверка — в [docs/FIRST_RUN.md](docs/FIRST_RUN.md).
 
 ## Рутирование Мини 1
 
@@ -181,9 +185,8 @@ mini1-voice server down
   особенности Pulsar отличаются.
 - Root и Pulsar — сторонние проекты; их обновления могут изменить поведение. Сохраните бэкап,
   который делает Station Mini Root, и проверяйте совместимость на странице релиза.
-- Голосовой конвейер в HA и Music Assistant после первого запуска настраивается вручную: API и
-  названия сущностей зависят от версий Home Assistant. Если нужна полная автоматизация первого
-  запуска, это следующий шаг развития проекта.
+- Голосовой конвейер и Music Assistant настраиваются автоматически для версий из compose.
+  При обновлении Home Assistant или Music Assistant названия сущностей и API могут измениться.
 - Не открывайте порты `8123`/`8095` в интернет без собственной аутентификации и reverse proxy.
 
 ## Разработка
