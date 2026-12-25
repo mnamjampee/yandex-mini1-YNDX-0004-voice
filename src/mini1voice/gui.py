@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import queue
 import threading
@@ -29,6 +30,28 @@ from .server import (
     load_settings,
     run_compose,
 )
+
+
+STEPS = [
+    ("folder", "Папка с музыкой", "Выбираете папку; она монтируется в Music Assistant как /media (только чтение)."),
+    ("discover", "Поиск колонки", "mDNS находит IP, ESPHome :6053, Sendspin :8928 и версию Pulsar."),
+    ("containers", "Контейнеры", "Docker запускает Home Assistant, Music Assistant, Whisper и Piper."),
+    ("voice", "Голосовой конвейер", "HA создаёт владельца, подключает Whisper/Piper и конвейер Mini1 Voice."),
+    ("pulsar", "Pulsar в HA", "Устанавливается интеграция Pulsar и создаётся её запись в HA."),
+    ("ma", "Music Assistant", "Создаётся админ MA, папка /media сканируется в библиотеку."),
+    ("maplayer", "Плеер в MA", "IP колонки передаётся в MA Sendspin; MA видит её как плеер."),
+    ("hamusic", "Связка HA ↔ MA", "Home Assistant подключается к Music Assistant через OAuth."),
+    ("esphome", "Колонка в HA", "Ключ ESPHome читается по SSH/ADB; колонка добавлена в локальный HA."),
+    ("roommusic", "Комната и музыка", "Колонке и плееру назначается Гостиная; включён навык «включи музыку»."),
+    ("gestures", "Жесты громкости", "На колонку ставится обработчик: ±10% за каждые 3 см, автозапуск."),
+]
+
+STATUS_LABEL = {
+    "pending": "ожидает",
+    "running": "выполняется…",
+    "done": "готово",
+    "error": "ошибка",
+}
 
 
 class QueueWriter(io.TextIOBase):
@@ -55,10 +78,25 @@ class App:
         self.busy = False
         self.q: "queue.Queue[tuple]" = queue.Queue()
         self.buttons: list[ttk.Button] = []
+        self.steps_path = self.home / "steps.json"
+        self.step_status = {sid: "pending" for sid, _title, _desc in STEPS}
+        if self.settings:
+            if self.settings.music_dir and Path(self.settings.music_dir).expanduser().is_dir():
+                self.step_status["folder"] = "done"
+            if self.device_host:
+                self.step_status["discover"] = "done"
+        try:
+            saved = json.loads(self.steps_path.read_text(encoding="utf-8"))
+            if isinstance(saved, dict):
+                for sid in self.step_status:
+                    if saved.get(sid) in STATUS_LABEL:
+                        self.step_status[sid] = saved[sid]
+        except (OSError, ValueError):
+            pass
 
         root.title(f"Mini1 Voice Kit {__version__}")
-        root.geometry("860x660")
-        root.minsize(760, 580)
+        root.geometry("1060x880")
+        root.minsize(880, 700)
         try:
             ttk.Style(root).theme_use("vista")
         except tk.TclError:
@@ -139,11 +177,34 @@ class App:
         self.btn_flash.pack(side="right")
         self.buttons += [self.btn_start, self.btn_stop, self.btn_flash]
 
+        steps_box = ttk.LabelFrame(outer, text="Порядок настройки — сверху вниз", padding=6)
+        steps_box.pack(fill="both", expand=False, pady=(0, 8))
+        self.steps_tree = ttk.Treeview(
+            steps_box,
+            columns=("num", "title", "desc", "state"),
+            show="headings",
+            height=11,
+            selectmode="none",
+        )
+        self.steps_tree.heading("num", text="№")
+        self.steps_tree.heading("title", text="Шаг")
+        self.steps_tree.heading("desc", text="Что делается")
+        self.steps_tree.heading("state", text="Статус")
+        self.steps_tree.column("num", width=32, anchor="center", stretch=False)
+        self.steps_tree.column("title", width=175, anchor="w", stretch=False)
+        self.steps_tree.column("desc", width=625, anchor="w", stretch=True)
+        self.steps_tree.column("state", width=125, anchor="center", stretch=False)
+        self.steps_tree.tag_configure("done", foreground="#137333")
+        self.steps_tree.tag_configure("running", foreground="#1558b0")
+        self.steps_tree.tag_configure("error", foreground="#b3261e")
+        self.steps_tree.tag_configure("pending", foreground="#6b7280")
+        self.steps_tree.pack(fill="x")
+
         log_box = ttk.LabelFrame(outer, text="Журнал", padding=6)
         log_box.pack(fill="both", expand=True)
         self.log_text = tk.Text(
             log_box,
-            height=12,
+            height=8,
             wrap="word",
             font=("Consolas", 9),
             bg="#f7f8fa",
@@ -160,6 +221,7 @@ class App:
         )
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         root.after(100, self._poll_queue)
+        self._render_steps()
         self._append(
             "Выберите папку с музыкой, затем нажмите «Найти колонку».\n"
             "После этого нажмите «Запустить сервер». Первый запуск скачает образы и модели.\n"
@@ -172,6 +234,32 @@ class App:
         self.log_text.insert("end", text)
         self.log_text.see("end")
         self.log_text.configure(state="disabled")
+
+    def _set_step(self, step: str, status: str) -> None:
+        self.step_status[step] = status
+        self._render_steps()
+        self._save_steps()
+
+    def _save_steps(self) -> None:
+        try:
+            self.steps_path.parent.mkdir(parents=True, exist_ok=True)
+            self.steps_path.write_text(
+                json.dumps(self.step_status, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+        except OSError:
+            pass
+
+    def _render_steps(self) -> None:
+        for item in self.steps_tree.get_children():
+            self.steps_tree.delete(item)
+        for number, (sid, title, desc) in enumerate(STEPS, 1):
+            status = self.step_status.get(sid, "pending")
+            self.steps_tree.insert(
+                "", "end", iid=sid,
+                values=(number, title, desc, STATUS_LABEL[status]),
+                tags=(status,),
+            )
 
     def _set_busy(self, busy: bool, status: str | None = None) -> None:
         self.busy = busy
@@ -205,6 +293,9 @@ class App:
                 kind = item[0]
                 if kind == "log":
                     self._append(item[1])
+                elif kind == "step":
+                    _kind, step, status = item
+                    self._set_step(step, status)
                 elif kind == "done":
                     _kind, action, result = item
                     self._set_busy(False)
@@ -219,6 +310,11 @@ class App:
                         self.status_var.set("Station Mini Root запущен")
                 elif kind == "error":
                     _kind, action, message = item
+                    for sid, status in list(self.step_status.items()):
+                        if status == "running":
+                            self.step_status[sid] = "error"
+                    self._render_steps()
+                    self._save_steps()
                     self._set_busy(False, "Ошибка")
                     self._append(f"\nОшибка: {message}\n")
                     if action in ("discover", "start", "stop"):
@@ -235,6 +331,11 @@ class App:
         if result:
             self.music_var.set(result)
             self.status_var.set("Папка с музыкой выбрана")
+            if result != (self.settings.music_dir if self.settings else ""):
+                for sid, _title, _desc in STEPS:
+                    if sid not in ("folder", "discover"):
+                        self.step_status[sid] = "pending"
+            self._set_step("folder", "done")
 
     def find_speaker(self) -> None:
         self._append("\nИщу колонку в локальной сети (mDNS, до 4 секунд)…\n")
@@ -242,6 +343,7 @@ class App:
         def task():
             return group_by_device(discover(4.0))
 
+        self._set_step("discover", "running")
         self._background("discover", "Ищу колонку…", task)
 
     def _show_devices(self, groups: list[dict]) -> None:
@@ -251,6 +353,7 @@ class App:
             and g.get("addresses")
         ]
         if not candidates:
+            self._set_step("discover", "error")
             self.device_var.set("Колонка не найдена. Проверьте, что ПК и Мини в одной сети.")
             self.status_var.set("Колонка не найдена")
             self._append("Колонка не найдена. Проверьте одну Wi-Fi/LAN-сеть и Pulsar.\n")
@@ -269,6 +372,7 @@ class App:
         extra = f" · Pulsar {version}" if version else ""
         suffix = f"  (найдено устройств: {len(candidates)})" if len(candidates) > 1 else ""
         self.device_var.set(f"Найдено: {name} · {self.device_host}{extra}{suffix}")
+        self._set_step("discover", "done")
         self.status_var.set("Колонка найдена")
         self._append(f"Колонка найдена: {name}, {self.device_host}{extra}\n")
 
@@ -296,7 +400,17 @@ class App:
             )
             return
 
+        for sid, _title, _desc in STEPS:
+            if sid not in ("folder", "discover"):
+                self.step_status[sid] = "pending"
+        self._render_steps()
+        self._save_steps()
+
         def task():
+            def progress(step: str, status: str) -> None:
+                self.q.put(("step", step, status))
+
+            progress("containers", "running")
             settings, _srv = init_server(
                 self.home, music, device_host=self.device_host
             )
@@ -310,10 +424,13 @@ class App:
                 print(result.stderr, end="")
             if result.returncode != 0:
                 raise RuntimeError("docker compose up завершился с ошибкой")
+            progress("containers", "done")
             print("Контейнеры запущены. Настраиваю Home Assistant…", flush=True)
+            progress("voice", "running")
             bootstrap_server(self.home, settings, timeout=300)
+            progress("voice", "done")
             print("Настраиваю Music Assistant и подключаю колонку…", flush=True)
-            provision_local(self.home, settings, timeout=300)
+            provision_local(self.home, settings, timeout=300, progress=progress)
             print("Готово. Сервер запущен.", flush=True)
             return settings
 

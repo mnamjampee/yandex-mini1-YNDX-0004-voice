@@ -11,11 +11,12 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import socket
 import subprocess
 import time
 import urllib.parse
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import requests
 
@@ -469,30 +470,157 @@ def _enable_pulsar_music(ha: HA, ma: MA, pulsar_id: str, ma_id: str, timeout: fl
     print("Музыкальный навык Pulsar включён; плейлист:", playlist_uri)
 
 
-def provision_local(home: Path, settings: Settings, timeout: float = 240.0) -> None:
+def _local_ip(host: str) -> str:
+    """Local address of the interface that reaches the speaker."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect((host, 9))
+        return str(s.getsockname()[0])
+    finally:
+        s.close()
+
+
+def _ssh_options() -> list[str]:
+    return [
+        "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
+        "-o", "StrictHostKeyChecking=accept-new",
+        "-o", f"UserKnownHostsFile={os.devnull}",
+    ]
+
+
+def _esphome_media_player(ha: HA) -> str:
+    entries = ha.entries()
+    entry = next((e for e in entries if e.get("domain") == "esphome"), None)
+    if entry is None:
+        raise ProvisionError("в локальном HA нет интеграции ESPHome")
+    entities = ha.ws("config/entity_registry/list")
+    ids = [
+        e["entity_id"] for e in entities
+        if e.get("config_entry_id") == entry["entry_id"]
+        and str(e.get("entity_id", "")).startswith("media_player.")
+    ]
+    if not ids:
+        raise ProvisionError("у ESPHome-колонки не найдена сущность media_player")
+    return ids[0]
+
+
+def _upload(host: str, local_path: Path, remote_path: str) -> None:
+    r = subprocess.run(
+        ["scp", *_ssh_options(), "-O", str(local_path), f"root@{host}:{remote_path}"],
+        capture_output=True, text=True, timeout=90,
+    )
+    if r.returncode != 0:
+        raise ProvisionError(
+            f"не удалось скопировать {local_path.name} на колонку: {(r.stderr or r.stdout)[-300:]}"
+        )
+
+
+def _install_gesture_volume(ha: HA, home: Path, settings: Settings) -> None:
+    """Install the continuous 3 cm / 10% gesture helper on the speaker."""
+    host = settings.device_host
+    entity = _esphome_media_player(ha)
+    local_ip = _local_ip(host)
+    base = f"http://{local_ip}:{settings.ha_port}"
+
+    # The helper gets its own long-lived token; the short-lived setup token
+    # from ha-admin.json must never be put onto the speaker.
+    token = ha.ws(
+        "auth/long_lived_access_token",
+        {"client_name": "Pulsar Mini1 gesture volume (Mini1 Voice Kit)", "lifespan": 3650},
+    )
+    if not isinstance(token, str) or not token:
+        raise ProvisionError("HA не выдал долгоживущий токен для жестов")
+
+    token_path = home / "gesture-token.txt"
+    base_path = home / "gesture-volume.ha"
+    entity_path = home / "gesture-volume.entity"
+    token_path.write_text(token + "\n", encoding="utf-8")
+    base_path.write_text(base + "\n", encoding="utf-8")
+    entity_path.write_text(entity + "\n", encoding="utf-8")
+    for p in (token_path, base_path, entity_path):
+        try:
+            os.chmod(p, 0o600)
+        except OSError:
+            pass
+
+    asset = Path(__file__).with_name("assets") / "gesture-volume-linux-arm"
+    if not asset.is_file():
+        raise ProvisionError("в поставке отсутствует бинарник обработчика жестов")
+    _upload(host, asset, "/data/pulsar/gesture-volume.new")
+    _upload(host, token_path, "/data/pulsar/gesture-volume.token.new")
+    _upload(host, base_path, "/data/pulsar/gesture-volume.ha.new")
+    _upload(host, entity_path, "/data/pulsar/gesture-volume.entity.new")
+
+    boot_line = "[ -x /data/pulsar/gesture-volume ] && /data/pulsar/gesture-volume >> /tmp/gesture-volume.log 2>&1 &"
+    script = (
+        "grep -q 'gesture-volume' /data/pulsar/boot.sh 2>/dev/null || "
+        "echo '" + boot_line + "' >> /data/pulsar/boot.sh; "
+        "killall gesture-volume 2>/dev/null || true; sleep 1; "
+        "mv /data/pulsar/gesture-volume.new /data/pulsar/gesture-volume; "
+        "mv /data/pulsar/gesture-volume.token.new /data/pulsar/gesture-volume.token; "
+        "mv /data/pulsar/gesture-volume.ha.new /data/pulsar/gesture-volume.ha; "
+        "mv /data/pulsar/gesture-volume.entity.new /data/pulsar/gesture-volume.entity; "
+        "chmod 700 /data/pulsar/gesture-volume; "
+        "chmod 600 /data/pulsar/gesture-volume.token /data/pulsar/gesture-volume.ha /data/pulsar/gesture-volume.entity; "
+        "setsid /data/pulsar/gesture-volume </dev/null >> /tmp/gesture-volume.log 2>&1 & "
+        "sleep 2; ps -eo pid,args | grep gesture-volume | grep -v grep; tail -n 2 /tmp/gesture-volume.log"
+    )
+    r = subprocess.run(
+        ["ssh", *_ssh_options(), f"root@{host}", script],
+        capture_output=True, text=True, timeout=90,
+    )
+    out = (r.stdout or "") + (r.stderr or "")
+    if r.returncode != 0 or "gesture-volume" not in out:
+        raise ProvisionError(f"не удалось запустить обработчик жестов: {out[-400:]}")
+    print("Жесты громкости установлены: +10% / -10% на каждые 3 см, автозапуск при загрузке")
+
+
+def provision_local(home: Path, settings: Settings, timeout: float = 240.0,
+                    progress: Callable[[str, str], None] | None = None) -> None:
     """Configure everything after bootstrap_server, using the selected folder."""
     if not settings.device_host:
         raise ProvisionError("не указан IP колонки: сначала найдите колонку кнопкой «Найти колонку»")
     ha = HA(f"http://127.0.0.1:{settings.ha_port}", home)
     ha.ensure_admin(name="OrionLab", username="admin", password=None)
     _wait_ha(ha, timeout)
+    local_ip = _local_ip(settings.device_host)
+    ha.ws("config/core/update", {"internal_url": f"http://{local_ip}:{settings.ha_port}"})
+
+    def step(name: str, status: str) -> None:
+        if progress:
+            progress(name, status)
+
+    step("pulsar", "running")
     _ensure_pulsar_integration(ha, home, timeout)
     pulsar_id = _ensure_pulsar_entry(ha, timeout)
+    step("pulsar", "done")
 
     ma = MA(home, settings.ma_port)
+    step("ma", "running")
     ma.connect(timeout)
     _ensure_filesystem(ma)
     _wait_tracks(ma, timeout)
+    step("ma", "done")
+    step("maplayer", "running")
     _manual_sendspin(ma, settings.device_host, timeout)
+    step("maplayer", "done")
 
+    step("hamusic", "running")
     _ensure_ha_music_assistant(ha, ma, timeout)
+    step("hamusic", "done")
+    step("esphome", "running")
     key = _speaker_key(home, settings.device_host)
     _ensure_esphome(ha, settings.device_host, key)
+    step("esphome", "done")
+    step("roommusic", "running")
     _choose_area_and_assign(ha, timeout)
     entries = ha.entries()
     ma_id = next((e["entry_id"] for e in entries if e.get("domain") == "music_assistant"), None)
     if not ma_id:
         raise ProvisionError("интеграция Music Assistant не найдена в HA")
     _enable_pulsar_music(ha, ma, pulsar_id, str(ma_id), timeout)
+    step("roommusic", "done")
+    step("gestures", "running")
+    _install_gesture_volume(ha, home, settings)
+    step("gestures", "done")
     print("Локальный сервер полностью подключён к колонке.")
-
