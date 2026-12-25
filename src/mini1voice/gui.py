@@ -19,6 +19,7 @@ from tkinter import StringVar, Tk, filedialog, messagebox, ttk
 import tkinter as tk
 
 from . import __version__
+from .activitylog import ActivityLog
 from .bootstrap import BootstrapError, bootstrap_server
 from .discovery import discover, group_by_device
 from .flashing import FlashError, launch_root_tool
@@ -75,6 +76,14 @@ class App:
         self.home = app_home()
         self.settings = load_settings(self.home)
         self.device_host = self.settings.device_host if self.settings else ""
+        self.activity = ActivityLog(self.home)
+        self.activity.session_start("gui")
+        if self.settings:
+            self.activity.write(
+                "CONFIG",
+                f"music_dir={self.settings.music_dir!r}; device_host={self.settings.device_host!r}; "
+                f"ha_port={self.settings.ha_port}; ma_port={self.settings.ma_port}; tz={self.settings.tz}",
+            )
         self.busy = False
         self.q: "queue.Queue[tuple]" = queue.Queue()
         self.buttons: list[ttk.Button] = []
@@ -216,9 +225,14 @@ class App:
         self.log_text.configure(yscrollcommand=scroll.set)
 
         self.status_var = StringVar(value="Готово к настройке")
-        ttk.Label(outer, textvariable=self.status_var, anchor="w").pack(
-            fill="x", pady=(8, 0)
+        bottom = ttk.Frame(outer)
+        bottom.pack(fill="x", pady=(8, 0))
+        ttk.Label(bottom, textvariable=self.status_var, anchor="w").pack(
+            side="left", fill="x", expand=True
         )
+        ttk.Button(
+            bottom, text="Открыть TXT для ИИ", command=self.open_activity_log
+        ).pack(side="right")
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         root.after(100, self._poll_queue)
         self._render_steps()
@@ -226,10 +240,12 @@ class App:
             "Выберите папку с музыкой, затем нажмите «Найти колонку».\n"
             "После этого нажмите «Запустить сервер». Первый запуск скачает образы и модели.\n"
         )
+        self._append(f"TXT-журнал для ИИ: {self.activity.path}\n")
         if not docker_available()[0]:
             self._append("Внимание: Docker Desktop не запущен. Для кнопки «Запустить сервер» запустите его.\n")
 
     def _append(self, text: str) -> None:
+        self.activity.write("LOG", text)
         self.log_text.configure(state="normal")
         self.log_text.insert("end", text)
         self.log_text.see("end")
@@ -237,6 +253,8 @@ class App:
 
     def _set_step(self, step: str, status: str) -> None:
         self.step_status[step] = status
+        title = next((t for sid, t, _desc in STEPS if sid == step), step)
+        self.activity.write("STEP", f"{step} ({title}) -> {status}")
         self._render_steps()
         self._save_steps()
 
@@ -272,6 +290,7 @@ class App:
     def _background(self, action: str, name: str, fn) -> None:
         if self.busy:
             return
+        self.activity.write("ACTION", f"{action}: {name}")
         self._set_busy(True, name)
 
         def run() -> None:
@@ -298,6 +317,7 @@ class App:
                     self._set_step(step, status)
                 elif kind == "done":
                     _kind, action, result = item
+                    self.activity.write("RESULT", f"{action}: ok")
                     self._set_busy(False)
                     if action == "discover":
                         self._show_devices(result)
@@ -310,6 +330,7 @@ class App:
                         self.status_var.set("Station Mini Root запущен")
                 elif kind == "error":
                     _kind, action, message = item
+                    self.activity.write("ERROR", f"{action}: {message}")
                     for sid, status in list(self.step_status.items()):
                         if status == "running":
                             self.step_status[sid] = "error"
@@ -331,11 +352,14 @@ class App:
         if result:
             self.music_var.set(result)
             self.status_var.set("Папка с музыкой выбрана")
+            self._append(f"Папка с музыкой выбрана: {result}\n")
             if result != (self.settings.music_dir if self.settings else ""):
                 for sid, _title, _desc in STEPS:
                     if sid not in ("folder", "discover"):
                         self.step_status[sid] = "pending"
             self._set_step("folder", "done")
+        else:
+            self.activity.write("ACTION", "choose_folder: отменено")
 
     def find_speaker(self) -> None:
         self._append("\nИщу колонку в локальной сети (mDNS, до 4 секунд)…\n")
@@ -379,6 +403,7 @@ class App:
     def start_server(self) -> None:
         music = self.music_var.get().strip()
         if not music or not Path(music).expanduser().is_dir():
+            self.activity.write("WARN", "start_server: не выбрана существующая папка с музыкой")
             messagebox.showwarning(
                 "Mini1 Voice Kit",
                 "Сначала выберите существующую папку с музыкой.",
@@ -386,6 +411,7 @@ class App:
             )
             return
         if not self.device_host:
+            self.activity.write("WARN", "start_server: IP колонки не найден")
             messagebox.showwarning(
                 "Mini1 Voice Kit",
                 "Сначала нажмите «Найти колонку».",
@@ -393,6 +419,7 @@ class App:
             )
             return
         if not docker_available()[0]:
+            self.activity.write("WARN", "start_server: Docker Desktop не запущен")
             messagebox.showerror(
                 "Mini1 Voice Kit",
                 "Docker Desktop не запущен. Запустите его и повторите.",
@@ -435,6 +462,11 @@ class App:
             return settings
 
         self._append("\nНачинаю запуск сервера…\n")
+        self.activity.write(
+            "CONFIG",
+            f"start_server: music_dir={music!r}; device_host={self.device_host!r}; "
+            f"version={__version__}",
+        )
         self._background("start", "Запускаю сервер…", task)
 
     def _server_started(self, settings) -> None:
@@ -453,13 +485,27 @@ class App:
 
     def stop_server(self) -> None:
         if self.settings is None:
+            self.activity.write("WARN", "stop_server: сервер ещё не настраивался")
             messagebox.showinfo("Mini1 Voice Kit", "Сервер ещё не настраивался.", parent=self.root)
             return
         self._background("stop", "Останавливаю сервер…", lambda: run_compose(self.home, ["down"], capture=True))
 
     def open_home_assistant(self) -> None:
         port = self.settings.ha_port if self.settings else 8123
+        self.activity.write("ACTION", f"open_home_assistant: http://127.0.0.1:{port}")
         webbrowser.open(f"http://127.0.0.1:{port}")
+
+    def open_activity_log(self) -> None:
+        self.activity.write("ACTION", "open_activity_log")
+        path = self.activity.path
+        try:
+            if hasattr(os, "startfile"):
+                os.startfile(str(path))
+            else:
+                webbrowser.open(path.as_uri())
+        except OSError as exc:
+            self.activity.write("ERROR", f"open_activity_log: {exc}")
+            messagebox.showerror("Mini1 Voice Kit", f"Не удалось открыть журнал:\n{path}\n{exc}", parent=self.root)
 
     def flash_speaker(self) -> None:
         if not messagebox.askyesno(
@@ -469,6 +515,7 @@ class App:
             "(не через хаб). Продолжить?",
             parent=self.root,
         ):
+            self.activity.write("ACTION", "flash_speaker: отменено")
             return
 
         def task():
@@ -485,6 +532,7 @@ class App:
                 parent=self.root,
             ):
                 return
+        self.activity.write("SESSION END", "gui")
         self.root.destroy()
 
 

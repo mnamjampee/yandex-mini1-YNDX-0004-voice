@@ -99,3 +99,5 @@ mini1-voice server bootstrap
 - `mini1-voice server logs wyoming-whisper --tail 80` — загрузка модели Whisper;
 - `mini1-voice server restart homeassistant` — ручной перезапуск HA;
 - `mini1-voice server down` — остановить стек без удаления данных.
+- TXT-журнал для ИИ: `%USERPROFILE%\.mini1voice\logs\mini1voice.txt` (кнопка «Открыть TXT для ИИ»
+  в окне); содержит действия, шаги, вывод и ошибки, секреты замаскированы.

@@ -6,10 +6,12 @@ import argparse
 import json
 import os
 import sys
+import traceback
 from dataclasses import asdict
 from pathlib import Path
 
 from . import __version__
+from .activitylog import ActivityLog, TeeStream
 from .bootstrap import BootstrapError, bootstrap_server
 from .provision import ProvisionError, provision_local
 from .discovery import SERVICE_TYPES, discover, group_by_device
@@ -303,14 +305,29 @@ def main(argv: list[str] | None = None) -> int:
     _utf8_console()
     parser = build_parser()
     args = parser.parse_args(argv)
+    activity = ActivityLog(app_home(getattr(args, "home", None)))
+    activity.session_start("cli")
+    activity.command(list(sys.argv[1:] if argv is None else argv))
+    old_stdout, old_stderr = sys.stdout, sys.stderr
+    sys.stdout = TeeStream(old_stdout, activity, "OUTPUT")
+    sys.stderr = TeeStream(old_stderr, activity, "STDERR")
+    exit_code: int | None = None
     try:
-        return int(args.func(args))
-    except KeyboardInterrupt:
-        print("\nПрервано.")
-        return 130
-    except RuntimeError as exc:
-        print(f"Ошибка: {exc}", file=sys.stderr)
-        return 2
+        try:
+            exit_code = int(args.func(args))
+        except KeyboardInterrupt:
+            print("\nПрервано.")
+            exit_code = 130
+        except RuntimeError as exc:
+            print(f"Ошибка: {exc}", file=sys.stderr)
+            exit_code = 2
+        except Exception:
+            activity.write("TRACEBACK", traceback.format_exc())
+            raise
+    finally:
+        sys.stdout, sys.stderr = old_stdout, old_stderr
+        activity.write("EXIT", str(exit_code if exit_code is not None else "exception"))
+    return exit_code
 
 
 if __name__ == "__main__":
