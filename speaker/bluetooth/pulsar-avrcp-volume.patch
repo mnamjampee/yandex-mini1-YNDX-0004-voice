@@ -156,6 +156,161 @@ index 7b65f9f..764ed2a 100644
              connection: c.and(self.policy.connection),
          };
          let error_changed = self.shared.failure.replace(error) != error;
+diff --git a/satellite/crates/pulsar-hw/src/led_fx.rs b/satellite/crates/pulsar-hw/src/led_fx.rs
+index 9a1f7f2..ce8ba1b 100644
+--- a/satellite/crates/pulsar-hw/src/led_fx.rs
++++ b/satellite/crates/pulsar-hw/src/led_fx.rs
+@@ -915,10 +915,17 @@ pub enum Style {
+     Pulse,
+     Disco,
+     Polar,
++    Rainbow,
+ }
+ 
+ impl Style {
+-    pub const ALL: [Style; 4] = [Style::Spectrum, Style::Pulse, Style::Disco, Style::Polar];
++    pub const ALL: [Style; 5] = [
++        Style::Spectrum,
++        Style::Pulse,
++        Style::Disco,
++        Style::Polar,
++        Style::Rainbow,
++    ];
+ }
+ 
+ #[derive(Clone, Copy, Debug, Default, PartialEq)]
+@@ -1051,6 +1058,17 @@ pub fn music(s: Style, st: &MusicState, inp: &MusicInput, t: f64, out: &mut [Col
+                 *o = cmax(bg, hsvd(hue, 1.0, b[band] * (1.0 - 0.5 * d / half)));
+             }
+         }
++        Style::Rainbow => {
++            // Медленная радужная волна: оттенок плавно вращается по кольцу (оборот 12 с).
++            // Для яркости используются только сглаженная громкость и медленное «дыхание»;
++            // flash (удар барабана) намеренно не используется, чтобы не было вспышек.
++            let phase = ((t / 12.0) % 1.0) as f32;
++            let v = (0.60 + 0.35 * loud) * (0.92 + 0.08 * wave(t, 6.0));
++            for (i, o) in out.iter_mut().enumerate() {
++                let hue = phase + i as f32 / nf;
++                *o = hsv(hue, 0.9, v);
++            }
++        }
+     }
+ }
+ 
+diff --git a/satellite/crates/pulsar-hw/src/led_fx/tests.rs b/satellite/crates/pulsar-hw/src/led_fx/tests.rs
+index 54e26a2..ddc56e3 100644
+--- a/satellite/crates/pulsar-hw/src/led_fx/tests.rs
++++ b/satellite/crates/pulsar-hw/src/led_fx/tests.rs
+@@ -299,3 +299,47 @@ fn panel_effect_plain_color_uses_rainbow() {
+         "луч серый, а не радужный"
+     );
+ }
++
++#[test]
++fn music_rainbow_is_colorful_and_smooth_without_beat_flashes() {
++    let st = MusicState::default();
++    let mut inp = MusicInput {
++        bands: [0.5; 8],
++        loudness: 0.5,
++        flash: 0.0,
++    };
++    let mut a = vec![Col::default(); 24];
++    music(Style::Rainbow, &st, &inp, 0.0, &mut a);
++    // Радуга: на кольце есть разные цвета, а не один серый/одноцветный кадр.
++    assert!(a.iter().any(|o| o.r != o.g || o.g != o.b));
++    assert_ne!(a[0], a[8]);
++
++    // Через 0.1 с оттенок сдвигается, но без резкого скачка яркости.
++    let mut b = vec![Col::default(); 24];
++    music(Style::Rainbow, &st, &inp, 0.1, &mut b);
++    assert!(a.iter().zip(&b).any(|(x, y)| x != y), "радуга не движется");
++    let max_step = a
++        .iter()
++        .zip(&b)
++        .flat_map(|(x, y)| {
++            [
++                (x.r - y.r).abs(),
++                (x.g - y.g).abs(),
++                (x.b - y.b).abs(),
++            ]
++        })
++        .fold(0.0f32, f32::max);
++    assert!(max_step < 0.2, "слишком резкий кадр: {max_step}");
++
++    // Удар барабана (flash) намеренно не влияет на радугу — никакого мерцания.
++    inp.flash = 1.0;
++    let mut c = vec![Col::default(); 24];
++    music(Style::Rainbow, &st, &inp, 0.0, &mut c);
++    assert_eq!(a, c);
++
++    // После долгого аптайма анимация всё ещё движется: фаза считается до cast во f32.
++    let t = 10_000_000.0;
++    music(Style::Rainbow, &st, &inp, t, &mut a);
++    music(Style::Rainbow, &st, &inp, t + 0.1, &mut b);
++    assert_ne!(a, b, "радуга замерла после долгого аптайма");
++}
+diff --git a/satellite/crates/pulsar-hw/src/led_panel.rs b/satellite/crates/pulsar-hw/src/led_panel.rs
+index 68afd6e..bfe8661 100644
+--- a/satellite/crates/pulsar-hw/src/led_panel.rs
++++ b/satellite/crates/pulsar-hw/src/led_panel.rs
+@@ -302,8 +302,8 @@ pub fn mute_logo() -> Col {
+ // ---------------------------------------------------------------------------------------------
+ // Светомузыка
+ 
+-/// Светомузыка по геометрии панели. Disco и Polar кольцевые по природе: их рисует
+-/// `led_fx::music` на виртуальном кольце, а сюда они попадают по углу вокруг логотипа.
++/// Светомузыка по геометрии панели. Disco, Polar и Rainbow кольцевые по природе: их
++/// рисует `led_fx::music` на виртуальном кольце, а сюда они попадают по углу вокруг логотипа.
+ pub fn music(s: fx::Style, st: &fx::MusicState, inp: &fx::MusicInput, t: f64, out: &mut [Col]) {
+     match s {
+         fx::Style::Spectrum => {
+@@ -338,7 +338,7 @@ pub fn music(s: fx::Style, st: &fx::MusicState, inp: &fx::MusicInput, t: f64, ou
+                 col * fx::smoothstep(reach + 0.7, reach - 0.3, g.pulse_dist)
+             });
+         }
+-        fx::Style::Disco | fx::Style::Polar => {
++        fx::Style::Disco | fx::Style::Polar | fx::Style::Rainbow => {
+             let mut ring = [Col::default(); VIRTUAL_RING];
+             fx::music(s, st, inp, t, &mut ring);
+             each(out, |g| {
+diff --git a/satellite/crates/pulsar-hw/src/leds.rs b/satellite/crates/pulsar-hw/src/leds.rs
+index b5878fa..1a84cee 100644
+--- a/satellite/crates/pulsar-hw/src/leds.rs
++++ b/satellite/crates/pulsar-hw/src/leds.rs
+@@ -105,7 +105,9 @@ const PANEL_EFFECT_NAMES: [&str; 8] = [
+ ];
+ 
+ /// After "Off" and "All styles", in `fx::Style` order.
+-const MUSIC_STYLES: [&str; 6] = ["Off", "All styles", "Spectrum", "Pulse", "Disco", "Polar"];
++const MUSIC_STYLES: [&str; 7] = [
++    "Off", "All styles", "Spectrum", "Pulse", "Disco", "Polar", "Rainbow",
++];
+ 
+ /// Эффекты пользовательской лампы и `show_temporary` для раскладки модели ("" — сплошной цвет).
+ pub fn effect_names(layout: LedLayout) -> &'static [&'static str] {
+@@ -1319,17 +1321,18 @@ impl Compositor {
+         if self.style >= 2 {
+             return self.render_style(fx::Style::ALL[self.style - 2], out);
+         }
+-        // All styles: Spectrum -> Pulse -> Disco -> Polar, 30 s each on the wall clock, 1 s
+-        // crossfade.
++        // All styles: Spectrum -> Pulse -> Disco -> Polar -> Rainbow, 30 s each on the wall
++        // clock, 1 s crossfade.
+         let t = now - self.cycle_t0;
+-        let i = (t / CYCLE_STYLE_MS % 4) as usize;
++        let count = fx::Style::ALL.len() as i64;
++        let i = (t / CYCLE_STYLE_MS % count) as usize;
+         self.render_style(fx::Style::ALL[i], out);
+         let into = t % CYCLE_STYLE_MS;
+         if into < CYCLE_STYLE_MS - CYCLE_FADE_MS {
+             return;
+         }
+         let mut alt = std::mem::take(&mut self.alt);
+-        self.render_style(fx::Style::ALL[(i + 1) % 4], &mut alt);
++        self.render_style(fx::Style::ALL[(i + 1) % count as usize], &mut alt);
+         let f = fx::smoothstep(
+             0.0,
+             1.0,
 diff --git a/satellite/crates/pulsar/src/controller/entities.rs b/satellite/crates/pulsar/src/controller/entities.rs
 index f4f03d5..e97b60c 100644
 --- a/satellite/crates/pulsar/src/controller/entities.rs
@@ -279,3 +434,25 @@ index 5d739c4..a14c421 100644
              audio_start: 0,
              music_play_id: None,
              sendspin_pairing_prompt: false,
+diff --git a/satellite/crates/pulsar/src/settings.rs b/satellite/crates/pulsar/src/settings.rs
+index 201583f..af4c58c 100644
+--- a/satellite/crates/pulsar/src/settings.rs
++++ b/satellite/crates/pulsar/src/settings.rs
+@@ -135,7 +135,7 @@ impl Default for Settings {
+             tz: "MSK-3".into(),
+             auto_update: false,
+             nearest_answers: true,
+-            music_viz: "All styles".into(),
++            music_viz: "Rainbow".into(),
+             clock_music: "Off".into(),
+             clock_format: "24h".into(),
+             led_speed: 1.0,
+@@ -293,7 +293,7 @@ impl Settings {
+             }
+         }
+         if !pulsar_hw::music_styles().contains(&self.music_viz.as_str()) {
+-            self.music_viz = "All styles".into();
++            self.music_viz = "Rainbow".into();
+         }
+         if !pulsar_clock::music_styles().contains(&self.clock_music.as_str()) {
+             self.clock_music = "Off".into();
