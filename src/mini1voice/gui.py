@@ -24,7 +24,7 @@ from .activitylog import ActivityLog
 from .bootstrap import BootstrapError, bootstrap_server
 from .discovery import discover, group_by_device
 from .flashing import FlashError, launch_root_tool
-from .provision import apply_bluetooth_pin, provision_local
+from .provision import apply_bluetooth_pin, provision_local, provision_local_only
 from .server import (
     app_home,
     docker_available,
@@ -132,7 +132,10 @@ class App:
         ).pack(anchor="w", pady=(2, 10))
         ttk.Label(
             outer,
-            text="Порядок: 1) папка с музыкой   2) найти колонку   3) запустить сервер",
+            text=(
+                "Выберите: полный сервер (Wi-Fi + HA) или только колонка "
+                "(Bluetooth, без сервера)"
+            ),
             foreground="#31506b",
         ).pack(anchor="w", pady=(0, 10))
 
@@ -200,7 +203,7 @@ class App:
         ).pack(anchor="w", pady=(4, 0))
         self.buttons.append(self.btn_pin)
 
-        action_box = ttk.LabelFrame(outer, text="3. Сервер", padding=10)
+        action_box = ttk.LabelFrame(outer, text="3. Как использовать колонку", padding=10)
         action_box.pack(fill="x", pady=(0, 8))
         self.btn_start = ttk.Button(
             action_box,
@@ -208,6 +211,12 @@ class App:
             command=self.start_server,
         )
         self.btn_start.pack(side="left", padx=(0, 6))
+        self.btn_local = ttk.Button(
+            action_box,
+            text="Только колонка (без сервера)",
+            command=self.setup_local,
+        )
+        self.btn_local.pack(side="left", padx=(0, 6))
         self.btn_stop = ttk.Button(
             action_box, text="Остановить", command=self.stop_server
         )
@@ -220,9 +229,9 @@ class App:
             action_box, text="Прошить колонку…", command=self.flash_speaker
         )
         self.btn_flash.pack(side="right")
-        self.buttons += [self.btn_start, self.btn_stop, self.btn_flash]
+        self.buttons += [self.btn_start, self.btn_local, self.btn_stop, self.btn_flash]
 
-        steps_box = ttk.LabelFrame(outer, text="Порядок настройки — сверху вниз", padding=6)
+        steps_box = ttk.LabelFrame(outer, text="Порядок настройки сервера — сверху вниз", padding=6)
         steps_box.pack(fill="both", expand=False, pady=(0, 8))
         self.steps_tree = ttk.Treeview(
             steps_box,
@@ -368,6 +377,12 @@ class App:
                     elif action == "bluepin":
                         self.status_var.set("Bluetooth PIN применён")
                         self._append("Bluetooth PIN применён.\n")
+                    elif action == "local":
+                        self.status_var.set("Локальный режим установлен")
+                        self._append(
+                            "Готово: колонка настроена для работы без сервера HA. "
+                            "Bluetooth, жесты громкости, Pulsar и подсветка работают локально.\n"
+                        )
                 elif kind == "error":
                     _kind, action, message = item
                     self.activity.write("ERROR", f"{action}: {message}")
@@ -378,11 +393,31 @@ class App:
                     self._save_steps()
                     self._set_busy(False, "Ошибка")
                     self._append(f"\nОшибка: {message}\n")
-                    if action in ("discover", "start", "stop", "bluepin"):
+                    if action in ("discover", "start", "stop", "bluepin", "local"):
                         messagebox.showerror("Mini1 Voice Kit", message, parent=self.root)
         except queue.Empty:
             pass
         self.root.after(100, self._poll_queue)
+
+    def setup_local(self) -> None:
+        """Install only the speaker-side pieces; no Docker, HA or music folder."""
+        if not self.device_host:
+            messagebox.showwarning(
+                "Mini1 Voice Kit",
+                "Сначала нажмите «Найти колонку» или запустите сервер.",
+                parent=self.root,
+            )
+            return
+        self.activity.write("ACTION", f"local: {self.device_host}")
+        self._append(
+            "\nУстанавливаю локальные функции колонки "
+            "(без Docker, Home Assistant и папки с музыкой)…\n"
+        )
+        self._background(
+            "local",
+            "Настраиваю колонку без сервера…",
+            lambda: provision_local_only(self.device_host),
+        )
 
     def apply_bluetooth_pin(self) -> None:
         """Write the PIN to the speaker's pairing agent and restart it."""

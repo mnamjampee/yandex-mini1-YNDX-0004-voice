@@ -13,7 +13,7 @@ from pathlib import Path
 from . import __version__
 from .activitylog import ActivityLog, TeeStream
 from .bootstrap import BootstrapError, bootstrap_server
-from .provision import ProvisionError, provision_local
+from .provision import ProvisionError, provision_local, provision_local_only
 from .discovery import SERVICE_TYPES, discover, group_by_device
 from .flashing import FlashError, launch_root_tool
 from .server import (
@@ -178,6 +178,37 @@ def cmd_server_bootstrap(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_local(args: argparse.Namespace) -> int:
+    """Install speaker-side features without any server on this PC."""
+    host = (getattr(args, "device_host", None) or "").strip()
+    if not host:
+        settings = load_settings(_get_home(args))
+        if settings and settings.device_host:
+            host = settings.device_host
+    if not host:
+        print("Ищу колонку в локальной сети (mDNS, до 4 секунд)…")
+        groups = group_by_device(discover(4.0))
+        candidate = next(
+            (g for g in groups
+             if g.get("addresses")
+             and any(getattr(s, "kind", "") == "esphome" for s in g.get("services", []))),
+            None,
+        )
+        if candidate:
+            addresses = [a for a in candidate["addresses"] if ":" not in a]
+            host = str((addresses or candidate["addresses"])[0])
+            print(f"Колонка найдена: {host}")
+    if not host:
+        print("Колонка не найдена. Укажите IP: mini1-voice local --device-host 192.168.1.50")
+        return 2
+    try:
+        provision_local_only(host)
+    except ProvisionError as exc:
+        print(f"Ошибка: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
     print(f"mini1-voice {__version__}")
     print(f"Python: {sys.version.split()[0]}")
@@ -208,15 +239,18 @@ def cmd_flash(args: argparse.Namespace) -> int:
 def cmd_wizard(args: argparse.Namespace) -> int:
     print("Mini1 Voice Kit — мастер настройки\n")
     print("1. Найти колонку в сети")
-    print("2. Настроить папку с музыкой и локальный сервер")
-    print("3. Запустить сервер")
-    print("4. Установить root / Homebrew на Мини 1")
-    print("5. Выйти")
-    choice = input("\nВыбор [1-5]: ").strip()
+    print("2. Только колонка: Bluetooth, без сервера и HA")
+    print("3. Настроить папку с музыкой и локальный сервер HA")
+    print("4. Запустить сервер HA")
+    print("5. Установить root / Homebrew на Мини 1")
+    print("6. Выйти")
+    choice = input("\nВыбор [1-6]: ").strip()
     if choice == "1":
         return cmd_discover(argparse.Namespace(timeout=4.0, json=False))
-    if choice in ("2", "3"):
-        if choice == "2":
+    if choice == "2":
+        return cmd_local(argparse.Namespace(home=args.home, device_host=None))
+    if choice in ("3", "4"):
+        if choice == "3":
             path = input("Папка с музыкой: ").strip().strip('"')
             if not path:
                 print("Папка не указана.")
@@ -230,7 +264,7 @@ def cmd_wizard(args: argparse.Namespace) -> int:
             if rc != 0:
                 return rc
         return cmd_server_up(argparse.Namespace(home=args.home))
-    if choice == "4":
+    if choice == "5":
         return cmd_flash(argparse.Namespace(home=args.home, tool=None, download_only=False))
     return 0
 
@@ -259,6 +293,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--tool", help="Путь к уже скачанному StationMiniRoot.exe")
     p.add_argument("--download-only", action="store_true", help="Только скачать, не запускать")
     p.set_defaults(func=cmd_flash)
+
+    p = sub.add_parser("local", help="Только колонка: локальные жесты и громкость без сервера HA/Docker")
+    p.add_argument("--device-host", help="IP колонки (иначе из сохранённых настроек или mDNS)")
+    p.set_defaults(func=cmd_local)
 
     p = sub.add_parser("server", help="Локальный Docker-сервер HA + Music Assistant + Whisper + Piper")
     ss = p.add_subparsers(dest="server_command", required=True)

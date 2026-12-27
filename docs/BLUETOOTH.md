@@ -168,3 +168,12 @@ Bluetooth и плавная радужная Rainbow) лежат в `speaker/blu
   запрашивается;
 - одновременно подключён один телефон;
 - на Android конфигурация не проверялась, хотя использует стандартный AVRCP absolute volume.
+
+## Установка без сервера HA
+
+В окне Mini1 Voice Kit есть кнопка **«Только колонка (без сервера)»**, а в CLI —
+`mini1-voice local --device-host <IP>`. Он обновляет на колонке `gesture-volume` v8 и
+`volume_bridge.py` и настраивает автозапуск; Docker, Home Assistant, Music Assistant
+и папка с музыкой при этом не нужны. Это режим для уже подготовленной колонки
+(Pulsar, Bluetooth-стек и `aioesphomeapi` уже стоят). Wi‑Fi нужен только на время
+SSH-установки.

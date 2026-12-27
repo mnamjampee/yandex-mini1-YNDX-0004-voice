@@ -546,7 +546,8 @@ def _install_gesture_volume(ha: HA, home: Path, settings: Settings) -> None:
     asset = Path(__file__).with_name("assets") / "gesture-volume-linux-arm"
     if not asset.is_file():
         raise ProvisionError("в поставке отсутствует бинарник обработчика жестов")
-    _upload(host, asset, "/data/pulsar/gesture-volume.new")
+    # /data is tiny: stage the 6 MB helper on tmpfs, then replace the old file.
+    _upload(host, asset, "/tmp/gesture-volume.new")
     _upload(host, token_path, "/data/pulsar/gesture-volume.token.new")
     _upload(host, base_path, "/data/pulsar/gesture-volume.ha.new")
     _upload(host, entity_path, "/data/pulsar/gesture-volume.entity.new")
@@ -562,7 +563,7 @@ def _install_gesture_volume(ha: HA, home: Path, settings: Settings) -> None:
         )
         if mk.returncode == 0 and "READY" in (mk.stdout or ""):
             try:
-                _upload(host, bridge, "/data/alpine/opt/mini1-aio/volume_bridge.py")
+                _upload(host, bridge, "/tmp/volume-bridge.new")
             except ProvisionError as exc:
                 print(f"Локальный мост громкости не установлен: {exc}")
 
@@ -570,8 +571,12 @@ def _install_gesture_volume(ha: HA, home: Path, settings: Settings) -> None:
     script = (
         "grep -q 'gesture-volume' /data/pulsar/boot.sh 2>/dev/null || "
         "echo '" + boot_line + "' >> /data/pulsar/boot.sh; "
+        "pkill -f '^/usr/bin/python3 /opt/mini1-aio/volume_bridge.py' 2>/dev/null || true; "
         "killall gesture-volume 2>/dev/null || true; sleep 1; "
-        "mv /data/pulsar/gesture-volume.new /data/pulsar/gesture-volume; "
+        "rm -f /data/pulsar/gesture-volume.new; "
+        "rm -f /data/pulsar/gesture-volume; "
+        "mv /tmp/gesture-volume.new /data/pulsar/gesture-volume; "
+        "[ -f /tmp/volume-bridge.new ] && mv /tmp/volume-bridge.new /data/alpine/opt/mini1-aio/volume_bridge.py; "
         "mv /data/pulsar/gesture-volume.token.new /data/pulsar/gesture-volume.token; "
         "mv /data/pulsar/gesture-volume.ha.new /data/pulsar/gesture-volume.ha; "
         "mv /data/pulsar/gesture-volume.entity.new /data/pulsar/gesture-volume.entity; "
@@ -588,6 +593,68 @@ def _install_gesture_volume(ha: HA, home: Path, settings: Settings) -> None:
     if r.returncode != 0 or "gesture-volume" not in out:
         raise ProvisionError(f"не удалось запустить обработчик жестов: {out[-400:]}")
     print("Жесты громкости установлены: +10% / -10% на каждые 3 см, автозапуск при загрузке")
+
+
+def provision_local_only(host: str) -> None:
+    """Установить локальные функции колонки без Home Assistant и Docker.
+
+    Обновляет обработчик жестов и локальный мост громкости Pulsar. Bluetooth-
+    стек, Pulsar и среда aioesphomeapi в chroot должны уже быть установлены
+    (см. docs/BLUETOOTH.md). Токен HA и сервер на этом ПК не нужны.
+    """
+    host = host.strip()
+    if not host:
+        raise ProvisionError("не указан IP колонки: сначала найдите колонку")
+    asset = Path(__file__).with_name("assets") / "gesture-volume-linux-arm"
+    bridge = Path(__file__).with_name("assets") / "volume_bridge.py"
+    if not asset.is_file() or not bridge.is_file():
+        raise ProvisionError("в поставке отсутствует локальный обработчик жестов")
+
+    check = subprocess.run(
+        ["ssh", *_ssh_options(), f"root@{host}",
+         "if [ -d /data/pulsar ] && [ -f /data/pulsar/boot.sh ] && "
+         "[ -d /data/alpine/opt/mini1-aio/site-packages/aioesphomeapi ]; "
+         "then echo READY; fi"],
+        capture_output=True, text=True, timeout=30,
+    )
+    if check.returncode != 0 or "READY" not in (check.stdout or ""):
+        detail = ((check.stderr or "") + (check.stdout or "")).strip()[-300:]
+        raise ProvisionError(
+            "локальный режим требует установленного Pulsar, Bluetooth-стека и "
+            "aioesphomeapi в /data/alpine/opt/mini1-aio (см. docs/BLUETOOTH.md)"
+            + (f": {detail}" if detail else "")
+        )
+
+    _upload(host, asset, "/tmp/gesture-volume.new")
+    _upload(host, bridge, "/tmp/volume-bridge.new")
+    boot_line = "[ -x /data/pulsar/gesture-volume ] && /data/pulsar/gesture-volume >> /tmp/gesture-volume.log 2>&1 &"
+    script = (
+        "grep -q 'gesture-volume' /data/pulsar/boot.sh 2>/dev/null || "
+        "echo '" + boot_line + "' >> /data/pulsar/boot.sh; "
+        "killall gesture-volume 2>/dev/null || true; "
+        "pkill -f '^/usr/bin/python3 /opt/mini1-aio/volume_bridge.py' 2>/dev/null || true; "
+        "sleep 1; "
+        "rm -f /data/pulsar/gesture-volume.new /data/alpine/opt/mini1-aio/volume_bridge.new; "
+        "rm -f /data/pulsar/gesture-volume /data/alpine/opt/mini1-aio/volume_bridge.py; "
+        "mv /tmp/gesture-volume.new /data/pulsar/gesture-volume; "
+        "mv /tmp/volume-bridge.new /data/alpine/opt/mini1-aio/volume_bridge.py; "
+        "chmod 700 /data/pulsar/gesture-volume; "
+        "chmod 755 /data/alpine/opt/mini1-aio/volume_bridge.py; "
+        "setsid /data/pulsar/gesture-volume </dev/null >> /tmp/gesture-volume.log 2>&1 & "
+        "sleep 3; "
+        "if pidof gesture-volume >/dev/null 2>&1; then echo GESTURE_OK; "
+        "else echo GESTURE_NOT_RUNNING; exit 4; fi; "
+        "tail -n 3 /tmp/gesture-volume.log"
+    )
+    r = subprocess.run(
+        ["ssh", *_ssh_options(), f"root@{host}", script],
+        capture_output=True, text=True, timeout=90,
+    )
+    out = (r.stdout or "") + (r.stderr or "")
+    if r.returncode != 0 or "GESTURE_OK" not in out:
+        raise ProvisionError(f"не удалось запустить локальный обработчик жестов: {out[-400:]}")
+    print("Локальный режим установлен: жесты громкости и мост Pulsar работают без Wi-Fi и HA.")
+    print("Bluetooth и Pulsar должны быть установлены заранее; сервер на этом ПК не требуется.")
 
 
 def apply_bluetooth_pin(host: str, pin: str, require_pin: bool = False) -> None:

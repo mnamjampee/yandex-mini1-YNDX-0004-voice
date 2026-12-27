@@ -42,6 +42,9 @@ class FlashTests(unittest.TestCase):
         self.assertEqual(args.command, "discover")
         args = parser.parse_args(["flash", "--download-only"])
         self.assertTrue(args.download_only)
+        args = parser.parse_args(["local", "--device-host", "192.168.1.50"])
+        self.assertEqual(args.command, "local")
+        self.assertEqual(args.device_host, "192.168.1.50")
 
 
 if __name__ == "__main__":
