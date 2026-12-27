@@ -551,6 +551,21 @@ def _install_gesture_volume(ha: HA, home: Path, settings: Settings) -> None:
     _upload(host, base_path, "/data/pulsar/gesture-volume.ha.new")
     _upload(host, entity_path, "/data/pulsar/gesture-volume.entity.new")
 
+    # Локальный мост громкости (ESPHome API Pulsar) для helper v8. На колонках,
+    # где chroot с aioesphomeapi ещё не установлен, helper сам использует HA.
+    bridge = Path(__file__).with_name("assets") / "volume_bridge.py"
+    if bridge.is_file():
+        mk = subprocess.run(
+            ["ssh", *_ssh_options(), f"root@{host}",
+             "if [ -d /data/alpine/opt/mini1-aio ]; then mkdir -p /data/alpine/opt/mini1-aio && echo READY; fi"],
+            capture_output=True, text=True, timeout=20,
+        )
+        if mk.returncode == 0 and "READY" in (mk.stdout or ""):
+            try:
+                _upload(host, bridge, "/data/alpine/opt/mini1-aio/volume_bridge.py")
+            except ProvisionError as exc:
+                print(f"Локальный мост громкости не установлен: {exc}")
+
     boot_line = "[ -x /data/pulsar/gesture-volume ] && /data/pulsar/gesture-volume >> /tmp/gesture-volume.log 2>&1 &"
     script = (
         "grep -q 'gesture-volume' /data/pulsar/boot.sh 2>/dev/null || "

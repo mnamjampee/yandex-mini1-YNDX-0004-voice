@@ -8,7 +8,7 @@
 
 - рука подносится ближе 20 см — запоминаются текущее расстояние и громкость;
 - каждые +3 см от датчика — +10% громкости, каждые −3 см — −10%;
-- `volume_set` вызывается сразу, без ожидания конца жеста;
+- громкость меняется сразу, без ожидания конца жеста;
 - после ухода руки следующий жест снова берёт текущую громкость.
 
 На колонке файлы лежат в `/data/pulsar/`: `gesture-volume`, `gesture-volume.token`
@@ -16,7 +16,25 @@
 `gesture-volume.entity` (сущность `media_player` из ESPHome). Запуск добавляется в
 `boot.sh`. `server bootstrap` копирует всё это автоматически.
 
-## Bluetooth-watchdog (v7)
+## Локальная громкость без Wi‑Fi и Home Assistant (v8)
+
+Начиная с v8 helper сначала обращается к маленькому локальному мосту
+`/opt/mini1-aio/volume_bridge.py` (в chroot `/data/alpine`). Мост слушает
+`127.0.0.1:8766`, держит подключение к ESPHome API Pulsar на `127.0.0.1:6053`
+и меняет `media_player.volume` через `aioesphomeapi.media_player_command`.
+
+Helper запускает мост сам при старте; мост однократный (lock в `/tmp`) и
+переподключается, если Pulsar временно перезапускается. Токен HA, адрес HA и
+Wi‑Fi для этого не нужны. Если моста или `aioesphomeapi` нет, helper
+автоматически использует прежний HA REST (`gesture-volume.ha`/`.token`).
+
+Для локального режима в `/data/alpine/opt/mini1-aio/site-packages` нужен
+`aioesphomeapi` 16.0.6 с зависимостями, ключ — `/opt/mini1-aio/api_key`.
+В нашем случае он уже установлен для Bluetooth-watchdog. Скрипт
+`volume_bridge.py` лежит рядом с исходником; на колонке — как
+`/data/alpine/opt/mini1-aio/volume_bridge.py`.
+
+## Bluetooth-watchdog (v7 и новее)
 
 Начиная с v7 helper также поддерживает Bluetooth без Home Assistant:
 

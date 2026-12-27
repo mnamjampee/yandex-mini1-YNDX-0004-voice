@@ -9,6 +9,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/binary"
@@ -18,9 +19,11 @@ import (
 	"io"
 	"log"
 	"math"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -32,14 +35,16 @@ const (
 	evAbs       = 3
 	absDistance = 25
 
-	sensorEnable = "/sys/devices/virtual/input/input0/enable_ps_sensor"
-	sensorDebug  = "/sys/devices/virtual/input/input0/enable_debug"
-	pulsarFlag   = "/data/pulsar/enabled"
-	lockPath     = "/tmp/pulsar-gesture-volume.lock"
-	tokenPath    = "/data/pulsar/gesture-volume.token"
-	haBasePath   = "/data/pulsar/gesture-volume.ha"
-	entityPath   = "/data/pulsar/gesture-volume.entity"
-	btEntityPath = "/data/pulsar/gesture-volume.bluetooth-entity"
+	sensorEnable     = "/sys/devices/virtual/input/input0/enable_ps_sensor"
+	sensorDebug      = "/sys/devices/virtual/input/input0/enable_debug"
+	pulsarFlag       = "/data/pulsar/enabled"
+	lockPath         = "/tmp/pulsar-gesture-volume.lock"
+	volumeBridgeAddr = "127.0.0.1:8766"
+	volumeBridgePath = "/data/alpine/opt/mini1-aio/volume_bridge.py"
+	tokenPath        = "/data/pulsar/gesture-volume.token"
+	haBasePath       = "/data/pulsar/gesture-volume.ha"
+	entityPath       = "/data/pulsar/gesture-volume.entity"
+	btEntityPath     = "/data/pulsar/gesture-volume.bluetooth-entity"
 
 	defaultHABase          = "http://192.168.3.124:8123"
 	defaultPlayerEntity    = "media_player.iandeks_stantsiia_mini_media_player"
@@ -128,7 +133,76 @@ func readBluetoothEntity() string {
 	return defaultBluetoothEntity
 }
 
+// startVolumeBridge keeps the optional local Pulsar volume API alive. The
+// Python bridge single-instances itself with a lock; if it is already running,
+// the extra process exits immediately. If aioesphomeapi/control files are not
+// installed, the helper simply falls back to the old HA REST path.
+func startVolumeBridge() {
+	if _, err := os.Stat(volumeBridgePath); err != nil {
+		return
+	}
+	logFile, err := os.OpenFile("/tmp/volume-bridge.log", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		log.Printf("open volume bridge log: %v", err)
+		return
+	}
+	cmd := exec.Command("/usr/sbin/chroot", "/data/alpine",
+		"/usr/bin/python3", "/opt/mini1-aio/volume_bridge.py")
+	cmd.Stdout = logFile
+	cmd.Stderr = logFile
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	err = cmd.Start()
+	_ = logFile.Close()
+	if err != nil {
+		log.Printf("start volume bridge: %v", err)
+		return
+	}
+	_ = cmd.Process.Release()
+}
+
+// localVolume asks the always-running Python bridge on loopback. It uses Pulsar's
+// own ESPHome API, so it works without Wi-Fi, Home Assistant or a token.
+func localVolume(command string) (int, error) {
+	conn, err := net.DialTimeout("tcp", volumeBridgeAddr, 300*time.Millisecond)
+	if err != nil {
+		return 0, err
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+	if _, err := io.WriteString(conn, command+"\n"); err != nil {
+		return 0, err
+	}
+	line, err := bufio.NewReader(conn).ReadString('\n')
+	if err != nil {
+		return 0, err
+	}
+	fields := strings.Fields(line)
+	if len(fields) != 2 || fields[0] != "OK" {
+		return 0, fmt.Errorf("local volume bridge: %s", strings.TrimSpace(line))
+	}
+	n, err := strconv.Atoi(fields[1])
+	if err != nil {
+		return 0, err
+	}
+	return clampVolume(n), nil
+}
+
 func getVolume(client *http.Client, token, base, entity string) (int, error) {
+	lvl, localErr := localVolume("GET")
+	if localErr == nil {
+		return lvl, nil
+	}
+	if token == "" {
+		return 0, fmt.Errorf("local volume unavailable: %w", localErr)
+	}
+	n, haErr := getVolumeHA(client, token, base, entity)
+	if haErr != nil {
+		return 0, fmt.Errorf("local: %v; HA: %w", localErr, haErr)
+	}
+	return n, nil
+}
+
+func getVolumeHA(client *http.Client, token, base, entity string) (int, error) {
 	req, err := http.NewRequest(http.MethodGet, base+"/api/states/"+entity, nil)
 	if err != nil {
 		return 0, err
@@ -157,6 +231,19 @@ func getVolume(client *http.Client, token, base, entity string) (int, error) {
 }
 
 func setVolume(client *http.Client, token, base, entity string, percent int) error {
+	if _, err := localVolume(fmt.Sprintf("SET %d", percent)); err == nil {
+		return nil
+	} else if token == "" {
+		return fmt.Errorf("local volume unavailable: %w", err)
+	} else {
+		if haErr := setVolumeHA(client, token, base, entity, percent); haErr != nil {
+			return fmt.Errorf("local: %v; HA: %w", err, haErr)
+		}
+		return nil
+	}
+}
+
+func setVolumeHA(client *http.Client, token, base, entity string, percent int) error {
 	body, _ := json.Marshal(map[string]any{
 		"entity_id":    entity,
 		"volume_level": float64(percent) / 100.0,
@@ -353,9 +440,11 @@ func main() {
 	}
 	defer lockFile.Close()
 
+	startVolumeBridge()
 	token, err := readToken()
 	if err != nil {
-		log.Fatalf("read token: %v", err)
+		log.Printf("HA token unavailable (%v); using local Pulsar volume bridge only", err)
+		token = ""
 	}
 	base := readHABase()
 	entity := readPlayerEntity()
@@ -365,7 +454,8 @@ func main() {
 	if err := writeControl(sensorEnable, "1\n"); err != nil {
 		log.Fatalf("enable gesture sensor: %v", err)
 	}
-	log.Printf("started; sensor enabled; HA=%s; entity=%s; 3 cm = 10%%; start distance=%d cm", base, entity, startDistance)
+	log.Printf("started; sensor enabled; local bridge=%s; HA=%s; entity=%s; HA fallback=%v; 3 cm = 10%%; start distance=%d cm",
+		volumeBridgeAddr, base, entity, token != "", startDistance)
 
 	events := make(chan int32, 32)
 	go readEvents(events)

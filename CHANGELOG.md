@@ -1,5 +1,15 @@
 # Изменения
 
+## 0.7.2 — 2026-12-27
+
+- Жесты громкости стали локальными: helper v8 обращается к Pulsar ESPHome API
+  через `volume_bridge.py` на `127.0.0.1:8766`; Wi‑Fi и HA для жестов больше не
+  нужны. HA REST оставлен как автоматический fallback.
+- В `speaker/gesture-volume` добавлен `volume_bridge.py`, обновлён исходник
+  helper и ARM-бинарник в `src/mini1voice/assets`.
+- В README и `docs/BLUETOOTH.md` описаны локальные жесты и требование
+  `aioesphomeapi` для chroot.
+
 ## 0.7.1 — 2026-12-27
 
 - Добавлен музыкальный стиль **Rainbow**: по кольцу плавно вращается непрерывный

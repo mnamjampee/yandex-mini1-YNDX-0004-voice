@@ -13,6 +13,7 @@
 - после отключения телефона поиск и автоподключение продолжаются автоматически;
 - во время проигрывания Bluetooth-музыки работает светомузыка Pulsar;
 - громкость телефона, Pulsar и Home Assistant — одно значение (AVRCP absolute volume).
+- жесты громкости работают локально через Pulsar, без Wi‑Fi и Home Assistant.
 
 Одновременно может быть подключён один телефон.
 
@@ -33,7 +34,7 @@
 
 ## Автопоиск и автоподключение без Home Assistant
 
-`/data/pulsar/gesture-volume` (исходник и ARM-бинарник v7 — в `speaker/gesture-volume`
+`/data/pulsar/gesture-volume` (исходник и ARM-бинарник v8 — в `speaker/gesture-volume`
 и `src/mini1voice/assets/gesture-volume-linux-arm`) дополнительно читает локальные файлы:
 
 - `/data/pulsar/state.conf` — включён ли Bluetooth (`bluetooth_enabled=1`);
@@ -75,6 +76,25 @@
 В HA новый стиль появляется в списке `select.*music_visualization` как **Rainbow**.
 Старый «All styles» по-прежнему циклически переключает Spectrum / Pulse / Disco / Polar /
 Rainbow (30 с каждый) — его лучше не выбирать, если раздражает мерцание.
+
+## Жесты громкости без Wi‑Fi
+
+Раньше helper `gesture-volume` отправлял каждый шаг в HA REST. В v8 он сначала
+обращается к локальному мосту `/opt/mini1-aio/volume_bridge.py` (chroot
+`/data/alpine`): мост слушает `127.0.0.1:8766`, держит ESPHome API Pulsar на
+`127.0.0.1:6053` и меняет громкость через `media_player_command` (key 1).
+Helper запускает мост сам; при недоступности моста или `aioesphomeapi` он
+автоматически возвращается к HA REST.
+
+Поэтому жест «высота руки» продолжает работать без Wi‑Fi, как только на колонке
+есть `aioesphomeapi` 16.0.6 и `volume_bridge.py`. Токен HA для локального
+режима не нужен. Пакет `aioesphomeapi` с зависимостями уже установлен в
+`/data/alpine/opt/mini1-aio/site-packages` (то же окружение использует
+Bluetooth-watchdog); в поставку он не входит и на чистой колонке ставится
+отдельно.
+
+Ключ берётся из `/data/pulsar/api_key` (в chroot уже лежит как
+`/opt/mini1-aio/api_key`).
 
 ## Единая громкость с телефоном (AVRCP)
 
