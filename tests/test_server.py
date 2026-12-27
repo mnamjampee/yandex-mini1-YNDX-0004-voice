@@ -12,6 +12,7 @@ from mini1voice.server import (
     Settings,
     init_server,
     load_settings,
+    normalize_bluetooth_pin,
     render_env,
     server_dir,
 )
@@ -52,6 +53,26 @@ class ServerTests(unittest.TestCase):
                 init_server(Path(tmp) / "home", Path(tmp) / "missing")
             with self.assertRaises(ValueError):
                 init_server(Path(tmp) / "home", Path(tmp), ha_port=8095, ma_port=8095)
+            with self.assertRaises(ValueError):
+                init_server(Path(tmp) / "home", Path(tmp), bluetooth_pin="123")
+            with self.assertRaises(ValueError):
+                init_server(Path(tmp) / "home", Path(tmp), bluetooth_pin="12ab")
+
+    def test_bluetooth_pin_roundtrip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            settings, _srv = init_server(
+                home,
+                Path(tmp),
+                bluetooth_pin="2468",
+                bluetooth_require_pin=True,
+            )
+            self.assertEqual(normalize_bluetooth_pin("2468"), "2468")
+            self.assertEqual(settings.bluetooth_pin, "2468")
+            self.assertTrue(settings.bluetooth_require_pin)
+            loaded = load_settings(home)
+            self.assertEqual(loaded.bluetooth_pin, "2468")
+            self.assertTrue(loaded.bluetooth_require_pin)
 
     def test_generated_compose_is_valid_if_docker_cli_present(self) -> None:
         docker = shutil.which("docker")

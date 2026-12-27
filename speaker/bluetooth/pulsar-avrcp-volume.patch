@@ -1,0 +1,281 @@
+diff --git a/satellite/crates/pulsar-bt/src/bus.rs b/satellite/crates/pulsar-bt/src/bus.rs
+index c491001..3793aa3 100644
+--- a/satellite/crates/pulsar-bt/src/bus.rs
++++ b/satellite/crates/pulsar-bt/src/bus.rs
+@@ -254,6 +254,7 @@ pub(crate) struct Candidate<'a> {
+     pub player: Option<&'a str>,
+     pub phase: Option<(Playback, Option<u64>)>,
+     pub phone_gain: [f32; 2],
++    pub phone_volume: Option<u16>,
+ }
+ 
+ struct Owner {
+@@ -704,6 +705,35 @@ impl Bus {
+         )
+         .await
+     }
++
++    /// Write the phone's AVRCP absolute volume (0..127). With BlueALSA started
++    /// with --a2dp-volume this is the shared source of truth for A2DP volume.
++    pub async fn set_transport_volume(&self, device: &str, volume: u16) -> zbus::Result<()> {
++        let path = self
++            .bluez
++            .objects
++            .iter()
++            .find_map(|(path, obj)| {
++                let p = obj.get(TRANSPORT)?;
++                if object(p, "Device") != Some(device)
++                    || !prop::<&str>(p, "UUID")
++                        .is_some_and(|uuid| uuid.eq_ignore_ascii_case(AUDIO_SINK))
++                {
++                    return None;
++                }
++                Some(path.as_str())
++            })
++            .ok_or(zbus::Error::InvalidReply)?;
++        call(
++            &self.conn,
++            &self.owners.bluez.unique,
++            path,
++            PROPS,
++            "Set",
++            &(TRANSPORT, "Volume", Variant::new(volume)),
++        )
++        .await
++    }
+ }
+ 
+ fn paired_paths(bluez: &Registry) -> BTreeSet<String> {
+@@ -806,6 +836,7 @@ impl Registry {
+                 let order = self.playing_edges.get(path).copied();
+                 Some((phase, order))
+             });
++            let phone_volume = self.transport_volume(device);
+             Some(Candidate {
+                 device,
+                 sequence: prop(pcm, "Sequence").unwrap_or(u32::MAX),
+@@ -813,7 +844,8 @@ impl Registry {
+                 name,
+                 player,
+                 phase,
+-                phone_gain: phone_gain(pcm, || self.transport_volume(device)),
++                phone_gain: phone_gain(pcm, || phone_volume),
++                phone_volume,
+             })
+         })
+     }
+@@ -841,7 +873,8 @@ impl Registry {
+             .filter_map(|(path, obj)| {
+                 let p = obj.get(TRANSPORT)?;
+                 if object(p, "Device") != Some(device)
+-                    || prop::<&str>(p, "UUID") != Some(AUDIO_SINK)
++                    || !prop::<&str>(p, "UUID")
++                        .is_some_and(|uuid| uuid.eq_ignore_ascii_case(AUDIO_SINK))
+                 {
+                     return None;
+                 }
+diff --git a/satellite/crates/pulsar-bt/src/service.rs b/satellite/crates/pulsar-bt/src/service.rs
+index 7b65f9f..764ed2a 100644
+--- a/satellite/crates/pulsar-bt/src/service.rs
++++ b/satellite/crates/pulsar-bt/src/service.rs
+@@ -34,6 +34,9 @@ pub struct BtState {
+     pub starts: u64,
+     /// Идентификатор принятого телефона, не меняется при перезапуске PCM.
+     pub connection: Option<u64>,
++    /// AVRCP absolute volume, 0..127. With native A2DP volume it is the source
++    /// of truth for the station volume and is mirrored into Settings.volume.
++    pub phone_volume: Option<u16>,
+ }
+ 
+ impl BtState {
+@@ -45,6 +48,7 @@ impl BtState {
+ enum Cmd {
+     Enable { on: bool, at: Option<u64> },
+     Avr(BtAction),
++    Volume(u16),
+     Preempt,
+     Admit(u64),
+ }
+@@ -133,6 +137,12 @@ impl BtHandle {
+         let _ = self.cmds.send(Cmd::Avr(action));
+     }
+ 
++    /// Push the single station volume to the phone over AVRCP (0..1 -> 0..127).
++    pub fn set_avrcp_volume(&self, volume: f32) {
++        let volume = (volume.clamp(0.0, 1.0) * 127.0).round() as u16;
++        let _ = self.cmds.send(Cmd::Volume(volume));
++    }
++
+     pub fn set_gain(&self, gain: f32) {
+         self.shared.pcm.set_station_gain(gain);
+     }
+@@ -694,6 +704,27 @@ impl Service {
+                 }
+             }
+             Cmd::Avr(action) => self.avr(action).await,
++            Cmd::Volume(volume) => self.write_phone_volume(volume).await,
++        }
++    }
++
++    async fn write_phone_volume(&self, volume: u16) {
++        let Some(bus) = &self.bus else { return };
++        let Some(owner) = self.policy.owner.as_deref() else {
++            return;
++        };
++        let current = bus
++            .candidates()
++            .find(|c| c.device == owner)
++            .and_then(|c| c.phone_volume);
++        if current == Some(volume) {
++            return;
++        }
++        if let Err(e) = bus.set_transport_volume(owner, volume).await {
++            warn!(
++                "{}",
++                msg::avrcp_failure(language(), "SetAbsoluteVolume", error_name(&e))
++            );
+         }
+     }
+ 
+@@ -859,7 +890,9 @@ impl Service {
+                         .start(self.policy.generation, c.address.to_owned());
+                     self.pcm_generation = Some(self.policy.generation);
+                 }
+-                self.shared.pcm.set_phone_gain(c.phone_gain);
++                // Volume is now mirrored from the AVRCP absolute value into
++                // Controller's Settings.volume; don't scale the samples twice.
++                self.shared.pcm.set_phone_gain([1.0; 2]);
+             }
+             if self.visibility_target != Some(self.visibility_open()) {
+                 self.retry_at = Instant::now();
+@@ -1042,6 +1075,7 @@ impl Service {
+             admitted: ready.is_some(),
+             // Контроллер получает фронт только вместе с готовностью выхода.
+             starts: ready.unwrap_or(old.starts),
++            phone_volume: c.as_ref().and_then(|c| c.phone_volume),
+             connection: c.and(self.policy.connection),
+         };
+         let error_changed = self.shared.failure.replace(error) != error;
+diff --git a/satellite/crates/pulsar/src/controller/entities.rs b/satellite/crates/pulsar/src/controller/entities.rs
+index f4f03d5..e97b60c 100644
+--- a/satellite/crates/pulsar/src/controller/entities.rs
++++ b/satellite/crates/pulsar/src/controller/entities.rs
+@@ -613,7 +613,7 @@ impl Controller {
+     }
+ 
+     pub(super) fn on_bt(&mut self, BtEvent::Changed { connection }: BtEvent) {
+-        let Some(bt) = &self.bt else { return };
++        let Some(bt) = self.bt.clone() else { return };
+         let state = bt.state();
+         self.api.publish_switch(SwitchId::Bluetooth, state.enabled);
+         self.api
+@@ -628,6 +628,12 @@ impl Controller {
+                 pulsar_core::ClockShot::BluetoothDisconnected
+             });
+             self.play_bluetooth_cue(connected);
++            self.bt_volume_synced = false;
++            if connected {
++                // The phone may have saved a volume from another speaker.
++                // The station's volume wins on connect.
++                bt.set_avrcp_volume(self.st.volume);
++            }
+         }
+         if state.admitted && self.bt_starts != state.starts {
+             self.bt_starts = state.starts;
+@@ -640,7 +646,24 @@ impl Controller {
+                 bt.preempt_before(self.audio_start);
+             }
+         }
++        if state.connection.is_none() {
++            self.bt_volume_synced = false;
++        } else if let Some(phone_volume) = state.phone_volume {
++            let expected = (self.st.volume.clamp(0.0, 1.0) * 127.0).round() as u16;
++            if self.bt_volume_synced {
++                if phone_volume != expected {
++                    self.set_volume(phone_volume as f32 / 127.0, false);
++                }
++            } else if phone_volume == expected {
++                self.bt_volume_synced = true;
++            } else {
++                bt.set_avrcp_volume(self.st.volume);
++            }
++        }
+         self.update_ui();
++        // The Bluetooth source has no local player channel: its playing
++        // state also drives the LED analyser, like local and Sendspin music.
++        self.update_music();
+     }
+ 
+     pub(super) fn set_bluetooth(&mut self, enabled: bool) {
+diff --git a/satellite/crates/pulsar/src/controller/logic.rs b/satellite/crates/pulsar/src/controller/logic.rs
+index 6e260a7..5214140 100644
+--- a/satellite/crates/pulsar/src/controller/logic.rs
++++ b/satellite/crates/pulsar/src/controller/logic.rs
+@@ -349,6 +349,7 @@ pub fn command_allowed(
+     sounding: bool,
+     music_source_matches: bool,
+ ) -> bool {
++    let _ = sounding;
+     if wake {
+         return command_cancels_wake(c);
+     }
+@@ -358,7 +359,10 @@ pub fn command_allowed(
+     match c {
+         VoiceCommand::Bluetooth(_) => false,
+         VoiceCommand::Stop => true,
+-        VoiceCommand::Louder | VoiceCommand::Quieter => sounding || music_source_matches,
++        // Громкость — самостоятельный уровень, а не свойство текущего трека. Пусть
++        // «громче/тише» работают и в тишине; остальные команды транспорта
++        // по-прежнему требуют своей музыки.
++        VoiceCommand::Louder | VoiceCommand::Quieter => true,
+         VoiceCommand::Pause
+         | VoiceCommand::Resume
+         | VoiceCommand::Next
+diff --git a/satellite/crates/pulsar/src/controller/media.rs b/satellite/crates/pulsar/src/controller/media.rs
+index fdb57f1..e2aaaf1 100644
+--- a/satellite/crates/pulsar/src/controller/media.rs
++++ b/satellite/crates/pulsar/src/controller/media.rs
+@@ -124,6 +124,9 @@ impl Controller {
+         }
+         self.publish_media();
+         self.persist();
++        if let Some(bt) = &self.bt {
++            bt.set_avrcp_volume(self.st.volume);
++        }
+     }
+ 
+     /// Stock click after a local change (keys, voice words); `before` = (volume, muted) before it.
+@@ -177,8 +180,9 @@ impl Controller {
+ 
+     pub(super) fn update_music(&self) {
+         let ps = self.player.state(Channel::Music);
+-        let media =
+-            matches!(ps, PlayState::Playing | PlayState::Loading) || self.sendspin_streaming();
++        let media = matches!(ps, PlayState::Playing | PlayState::Loading)
++            || self.sendspin_streaming()
++            || self.bt.as_ref().is_some_and(|bt| bt.playing());
+         self.leds.set_media_playing(media);
+         self.clock.set_media_playing(media);
+         // The speaker-reference analysis only runs while its result can be shown.
+diff --git a/satellite/crates/pulsar/src/controller/mod.rs b/satellite/crates/pulsar/src/controller/mod.rs
+index 5d739c4..a14c421 100644
+--- a/satellite/crates/pulsar/src/controller/mod.rs
++++ b/satellite/crates/pulsar/src/controller/mod.rs
+@@ -263,6 +263,9 @@ pub struct Controller {
+     zigbee_status: String,
+     bt_starts: u64,
+     bt_connection: Option<u64>,
++    /// The phone has acknowledged the station volume sent after connect;
++    /// from then on an AVRCP volume change updates Settings.volume.
++    bt_volume_synced: bool,
+     audio_start: u64,
+     // Один id действует и для первого Playing, и для подтверждённых Resume.
+     music_play_id: Option<PlayId>,
+@@ -695,6 +698,7 @@ impl Controller {
+             zigbee_status: String::new(),
+             bt_starts: 0,
+             bt_connection: None,
++            bt_volume_synced: false,
+             audio_start: 0,
+             music_play_id: None,
+             sendspin_pairing_prompt: false,

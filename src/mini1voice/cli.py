@@ -80,6 +80,8 @@ def cmd_server_init(args: argparse.Namespace) -> int:
             whisper_model=args.whisper_model,
             whisper_library=args.whisper_library,
             piper_voice=args.piper_voice,
+            bluetooth_pin=args.bluetooth_pin,
+            bluetooth_require_pin=args.bluetooth_require_pin,
         )
     except ValueError as exc:
         print(f"Ошибка: {exc}", file=sys.stderr)
@@ -269,6 +271,12 @@ def build_parser() -> argparse.ArgumentParser:
     si.add_argument("--whisper-model", default="auto")
     si.add_argument("--whisper-library", default="onnx-asr")
     si.add_argument("--piper-voice", default="ru_RU-dmitri-medium")
+    si.add_argument("--bluetooth-pin", default="1410", help="PIN старого Bluetooth-сопряжения (4–16 цифр)")
+    si.add_argument(
+        "--bluetooth-require-pin",
+        action="store_true",
+        help="Требовать PIN: выключить SSP (iPhone может не видеть колонку)",
+    )
     si.set_defaults(func=cmd_server_init)
     su = ss.add_parser("up", help="Запустить контейнеры")
     su.set_defaults(func=cmd_server_up)

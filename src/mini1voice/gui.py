@@ -14,6 +14,7 @@ import queue
 import threading
 import traceback
 import webbrowser
+from dataclasses import replace
 from pathlib import Path
 from tkinter import StringVar, Tk, filedialog, messagebox, ttk
 import tkinter as tk
@@ -23,13 +24,15 @@ from .activitylog import ActivityLog
 from .bootstrap import BootstrapError, bootstrap_server
 from .discovery import discover, group_by_device
 from .flashing import FlashError, launch_root_tool
-from .provision import provision_local
+from .provision import apply_bluetooth_pin, provision_local
 from .server import (
     app_home,
     docker_available,
     init_server,
     load_settings,
+    normalize_bluetooth_pin,
     run_compose,
+    save_settings,
 )
 
 
@@ -164,6 +167,39 @@ class App:
         self.btn_find.pack(side="left")
         self.buttons.append(self.btn_find)
 
+        bt_box = ttk.LabelFrame(outer, text="Дополнительно: PIN Bluetooth", padding=10)
+        bt_box.pack(fill="x", pady=(0, 8))
+        bt_row = ttk.Frame(bt_box)
+        bt_row.pack(fill="x")
+        ttk.Label(bt_row, text="PIN:").pack(side="left")
+        self.pin_var = StringVar(
+            value=(self.settings.bluetooth_pin if self.settings else "1410")
+        )
+        self.pin_required_var = tk.BooleanVar(
+            value=bool(self.settings.bluetooth_require_pin) if self.settings else False
+        )
+        self.entry_pin = ttk.Entry(bt_row, textvariable=self.pin_var, width=12)
+        self.entry_pin.pack(side="left", padx=(4, 8))
+        self.btn_pin = ttk.Button(
+            bt_row, text="Применить PIN", command=self.apply_bluetooth_pin
+        )
+        self.btn_pin.pack(side="left")
+        ttk.Checkbutton(
+            bt_row,
+            text="Требовать PIN (legacy SSP off)",
+            variable=self.pin_required_var,
+        ).pack(side="left", padx=(8, 0))
+        ttk.Label(
+            bt_box,
+            text=(
+                "PIN используется только при выключенном SSP. Для iPhone оставляйте SSP "
+                "включённым: он видит колонку без PIN; PIN-режим может скрыть её из поиска."
+            ),
+            foreground="#6a3d00",
+            wraplength=980,
+        ).pack(anchor="w", pady=(4, 0))
+        self.buttons.append(self.btn_pin)
+
         action_box = ttk.LabelFrame(outer, text="3. Сервер", padding=10)
         action_box.pack(fill="x", pady=(0, 8))
         self.btn_start = ttk.Button(
@@ -284,6 +320,7 @@ class App:
         for button in self.buttons:
             button.configure(state="disabled" if busy else "normal")
         self.entry_music.configure(state="disabled" if busy else "normal")
+        self.entry_pin.configure(state="disabled" if busy else "normal")
         if status:
             self.status_var.set(status)
 
@@ -328,6 +365,9 @@ class App:
                         self._append("Сервер остановлен.\n")
                     elif action == "flash":
                         self.status_var.set("Station Mini Root запущен")
+                    elif action == "bluepin":
+                        self.status_var.set("Bluetooth PIN применён")
+                        self._append("Bluetooth PIN применён.\n")
                 elif kind == "error":
                     _kind, action, message = item
                     self.activity.write("ERROR", f"{action}: {message}")
@@ -338,11 +378,44 @@ class App:
                     self._save_steps()
                     self._set_busy(False, "Ошибка")
                     self._append(f"\nОшибка: {message}\n")
-                    if action in ("discover", "start", "stop"):
+                    if action in ("discover", "start", "stop", "bluepin"):
                         messagebox.showerror("Mini1 Voice Kit", message, parent=self.root)
         except queue.Empty:
             pass
         self.root.after(100, self._poll_queue)
+
+    def apply_bluetooth_pin(self) -> None:
+        """Write the PIN to the speaker's pairing agent and restart it."""
+        if not self.device_host:
+            messagebox.showwarning(
+                "Mini1 Voice Kit",
+                "Сначала нажмите «Найти колонку» или запустите сервер.",
+                parent=self.root,
+            )
+            return
+        try:
+            pin = normalize_bluetooth_pin(self.pin_var.get())
+        except ValueError as exc:
+            messagebox.showerror("Mini1 Voice Kit", str(exc), parent=self.root)
+            return
+        require = bool(self.pin_required_var.get())
+        if self.settings is not None:
+            self.settings = replace(
+                self.settings,
+                bluetooth_pin=pin,
+                bluetooth_require_pin=require,
+            )
+            save_settings(self.home, self.settings)
+        self.activity.write(
+            "ACTION",
+            f"apply_bluetooth_pin: digits={len(pin)}; require_pin={require}",
+        )
+
+        def task():
+            apply_bluetooth_pin(self.device_host, pin, require)
+            return pin
+
+        self._background("bluepin", "Применяю Bluetooth PIN…", task)
 
     def choose_folder(self) -> None:
         initial = self.music_var.get().strip() or str(Path.home())
@@ -439,7 +512,11 @@ class App:
 
             progress("containers", "running")
             settings, _srv = init_server(
-                self.home, music, device_host=self.device_host
+                self.home,
+                music,
+                device_host=self.device_host,
+                bluetooth_pin=self.pin_var.get(),
+                bluetooth_require_pin=bool(self.pin_required_var.get()),
             )
             print(f"Настройки сохранены. Запускаю контейнеры для {music}…", flush=True)
             result = run_compose(

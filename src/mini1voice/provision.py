@@ -21,7 +21,7 @@ from typing import Any, Callable
 import requests
 
 from .bootstrap import BootstrapError, HA
-from .server import Settings, install_pulsar_integration, run_compose, server_dir
+from .server import Settings, install_pulsar_integration, normalize_bluetooth_pin, run_compose, server_dir
 
 
 class ProvisionError(RuntimeError):
@@ -573,6 +573,48 @@ def _install_gesture_volume(ha: HA, home: Path, settings: Settings) -> None:
     if r.returncode != 0 or "gesture-volume" not in out:
         raise ProvisionError(f"не удалось запустить обработчик жестов: {out[-400:]}")
     print("Жесты громкости установлены: +10% / -10% на каждые 3 см, автозапуск при загрузке")
+
+
+def apply_bluetooth_pin(host: str, pin: str, require_pin: bool = False) -> None:
+    """Apply the legacy Bluetooth PIN to the pairing agent on the speaker.
+
+    With SSP enabled (the default) modern phones pair without a PIN. Setting
+    ``require_pin`` switches SSP off, which enables the legacy PIN prompt but
+    also prevented the iPhone used during testing from seeing the station.
+    """
+    pin = normalize_bluetooth_pin(pin)
+    if not host:
+        raise ProvisionError("не указан IP колонки: сначала найдите колонку")
+    ssp = "off" if require_pin else "on"
+    script = (
+        "set -e; "
+        "AGENT=/data/alpine/usr/local/bin/bt-agent.py; "
+        'if [ ! -f "$AGENT" ]; then echo "bluetooth agent not found: $AGENT" >&2; exit 3; fi; '
+        "for f in \"$AGENT\" /data/bt-agent.py; do "
+        f"if [ -f \"$f\" ]; then sed -i 's/^PAIR_PIN = .*/PAIR_PIN = \"{pin}\"/' \"$f\"; fi; "
+        "done; "
+        f"grep -q '^PAIR_PIN = \"{pin}\"' \"$AGENT\"; "
+        "pkill -f '^/usr/bin/python3 /usr/local/bin/bt-agent.py' 2>/dev/null || true; "
+        "sleep 1; "
+        "setsid /usr/sbin/chroot /data/alpine /usr/bin/python3 /usr/local/bin/bt-agent.py "
+        ">> /tmp/bt-agent.log 2>&1 < /dev/null & "
+        "sleep 1; "
+        "PIDS=\"$(pidof python3)\"; FIRST=\"${PIDS%% *}\"; "
+        "if [ -n \"$FIRST\" ] && tr '\\000' ' ' < \"/proc/$FIRST/cmdline\" | grep -q 'bt-agent.py'; "
+        "then echo AGENT_OK; else echo AGENT_NOT_RUNNING; exit 4; fi; "
+        f"chroot /data/alpine btmgmt ssp {ssp} 2>&1 | tail -2; "
+        "chroot /data/alpine btmgmt info 2>&1 | grep 'current settings' | head -1"
+    )
+    r = subprocess.run(
+        ["ssh", *_ssh_options(), f"root@{host}", script],
+        capture_output=True, text=True, timeout=60,
+    )
+    out = (r.stdout or "") + (r.stderr or "")
+    if r.returncode != 0 or "AGENT_OK" not in out or "current settings" not in out:
+        raise ProvisionError(f"не удалось применить Bluetooth PIN: {out[-500:]}")
+    print(f"Bluetooth PIN обновлён: {pin}; SSP: {'выключен (PIN требуется)' if require_pin else 'включён'}.")
+    if require_pin:
+        print("Внимание: с выключенным SSP iPhone может не видеть колонку в поиске.")
 
 
 def provision_local(home: Path, settings: Settings, timeout: float = 240.0,

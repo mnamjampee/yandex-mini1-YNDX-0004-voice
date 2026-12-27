@@ -15,6 +15,14 @@ from pathlib import Path
 from typing import Any
 
 
+def normalize_bluetooth_pin(value: Any) -> str:
+    """Validate the numeric legacy Bluetooth PIN stored in settings."""
+    pin = str(value).strip()
+    if not 4 <= len(pin) <= 16 or not pin.isdigit():
+        raise ValueError("Bluetooth PIN: нужно от 4 до 16 цифр")
+    return pin
+
+
 COMPOSE_YAML = """name: mini1voice
 
 services:
@@ -81,6 +89,10 @@ class Settings:
     whisper_model: str = "auto"
     whisper_library: str = "onnx-asr"
     piper_voice: str = "ru_RU-dmitri-medium"
+    # Legacy Bluetooth PIN. It is only requested with SSP disabled; with the
+    # default SSP on, the iPhone sees the station without a PIN.
+    bluetooth_pin: str = "1410"
+    bluetooth_require_pin: bool = False
 
 
 def app_home(override: str | Path | None = None) -> Path:
@@ -159,6 +171,8 @@ def init_server(
     whisper_model: str = "auto",
     whisper_library: str = "onnx-asr",
     piper_voice: str = "ru_RU-dmitri-medium",
+    bluetooth_pin: str = "1410",
+    bluetooth_require_pin: bool = False,
 ) -> tuple[Settings, Path]:
     """Create settings, compose file and persistent server directories."""
     music = Path(music_dir).expanduser().resolve()
@@ -171,6 +185,7 @@ def init_server(
         raise ValueError("HA_PORT и MA_PORT должны различаться")
     if tz is None:
         tz = local_timezone_name()
+    bluetooth_pin = normalize_bluetooth_pin(bluetooth_pin)
     settings = Settings(
         music_dir=str(music),
         device_host=device_host.strip(),
@@ -180,6 +195,8 @@ def init_server(
         whisper_model=whisper_model,
         whisper_library=whisper_library,
         piper_voice=piper_voice,
+        bluetooth_pin=bluetooth_pin,
+        bluetooth_require_pin=bool(bluetooth_require_pin),
     )
     srv = server_dir(home)
     srv.mkdir(parents=True, exist_ok=True)

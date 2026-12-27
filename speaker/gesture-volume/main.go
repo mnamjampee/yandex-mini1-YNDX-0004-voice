@@ -10,6 +10,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -19,6 +20,7 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"os/exec"
 	"strings"
 	"syscall"
 	"time"
@@ -37,9 +39,12 @@ const (
 	tokenPath    = "/data/pulsar/gesture-volume.token"
 	haBasePath   = "/data/pulsar/gesture-volume.ha"
 	entityPath   = "/data/pulsar/gesture-volume.entity"
+	btEntityPath = "/data/pulsar/gesture-volume.bluetooth-entity"
 
-	defaultHABase       = "http://192.168.3.124:8123"
-	defaultPlayerEntity = "media_player.iandeks_stantsiia_mini_media_player"
+	defaultHABase          = "http://192.168.3.124:8123"
+	defaultPlayerEntity    = "media_player.iandeks_stantsiia_mini_media_player"
+	defaultBluetoothEntity = "switch.gostinaia_iandeks_stantsiia_mini_bluetooth_speaker"
+	defaultBluetoothSensor = "sensor.gostinaia_iandeks_stantsiia_mini_bluetooth"
 
 	// The sensor reports centimetres on this device. The continuous control
 	// starts only when the hand is near, so bringing it from far away does not
@@ -113,6 +118,16 @@ func readPlayerEntity() string {
 	return defaultPlayerEntity
 }
 
+func readBluetoothEntity() string {
+	b, err := os.ReadFile(btEntityPath)
+	if err == nil {
+		if s := strings.TrimSpace(string(b)); s != "" {
+			return s
+		}
+	}
+	return defaultBluetoothEntity
+}
+
 func getVolume(client *http.Client, token, base, entity string) (int, error) {
 	req, err := http.NewRequest(http.MethodGet, base+"/api/states/"+entity, nil)
 	if err != nil {
@@ -164,6 +179,139 @@ func setVolume(client *http.Client, token, base, entity string, percent int) err
 		return fmt.Errorf("volume_set: HTTP %d", resp.StatusCode)
 	}
 	return nil
+}
+
+// pulsarBluetoothOn reads the persisted Pulsar Bluetooth switch. The helper
+// runs on the speaker host, where state.conf is always visible.
+func pulsarBluetoothOn() (bool, error) {
+	data, err := os.ReadFile("/data/pulsar/state.conf")
+	if err != nil {
+		return false, err
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		switch strings.TrimSpace(line) {
+		case "bluetooth_enabled=1":
+			return true, nil
+		case "bluetooth_enabled=0":
+			return false, nil
+		}
+	}
+	return false, errors.New("bluetooth_enabled not found in state.conf")
+}
+
+// bluetoothState reports local BlueZ state: any connected source and whether
+// the adapter is currently advertising a pairing window.
+func bluetoothState() (connected, discoverable bool, err error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	show, err := exec.CommandContext(ctx, "/usr/sbin/chroot", "/data/alpine",
+		"/usr/bin/bluetoothctl", "show").Output()
+	cancel()
+	if err != nil {
+		return false, false, err
+	}
+	discoverable = strings.Contains(string(show), "Discoverable: yes")
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 5*time.Second)
+	out, err := exec.CommandContext(ctx2, "/usr/sbin/chroot", "/data/alpine",
+		"/usr/bin/bluetoothctl", "devices", "Connected").Output()
+	cancel2()
+	if err != nil {
+		return false, discoverable, err
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "Device ") {
+			connected = true
+		}
+	}
+	return connected, discoverable, nil
+}
+
+// openBluetoothPairingLocal calls Pulsar's own switch through its loopback
+// ESPHome API. It needs neither Home Assistant nor Wi-Fi and opens the real
+// Pulsar pairing window (with the built-in blue chasing LED indicator).
+func openBluetoothPairingLocal() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "/usr/sbin/chroot", "/data/alpine",
+		"/usr/bin/python3", "/opt/mini1-aio/control.py", "on").CombinedOutput()
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if len(msg) > 220 {
+			msg = msg[len(msg)-220:]
+		}
+		return fmt.Errorf("local Pulsar switch: %v: %s", err, msg)
+	}
+	return nil
+}
+
+// tryConnectPaired asks BlueZ to connect to each bonded device. BlueZ and the
+// agent stay in the Alpine chroot; the helper runs on the speaker host.
+func tryConnectPaired() bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	out, err := exec.CommandContext(ctx, "/usr/sbin/chroot", "/data/alpine",
+		"/usr/bin/bluetoothctl", "devices", "Paired").Output()
+	cancel()
+	if err != nil {
+		log.Printf("watch: list paired failed: %v", err)
+		return false
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		f := strings.Fields(line)
+		if len(f) < 2 || f[0] != "Device" || strings.Count(f[1], ":") != 5 {
+			continue
+		}
+		mac := f[1]
+		ctx2, cancel2 := context.WithTimeout(context.Background(), 15*time.Second)
+		comb, err := exec.CommandContext(ctx2, "/usr/sbin/chroot", "/data/alpine",
+			"/usr/bin/bluetoothctl", "connect", mac).CombinedOutput()
+		cancel2()
+		if err == nil {
+			log.Printf("watch: connected to paired %s", mac)
+			return true
+		}
+		msg := strings.TrimSpace(string(comb))
+		if i := strings.LastIndexByte(msg, '\n'); i >= 0 {
+			msg = msg[i+1:]
+		}
+		log.Printf("watch: connect %s failed: %v %s", mac, err, msg)
+	}
+	return false
+}
+
+// maintainBluetooth keeps Bluetooth searching while it is enabled and nobody
+// is connected. It retries bonded phones and, when the Pulsar pairing window
+// closes, asks Pulsar to open it again. It never re-enables Bluetooth when the
+// user switched it off: Pulsar reports "off" in that case.
+func maintainBluetooth() {
+	var lastWindow, lastConnect time.Time
+	for {
+		time.Sleep(4 * time.Second)
+		enabled, err := pulsarBluetoothOn()
+		if err != nil || !enabled {
+			continue
+		}
+		connected, discoverable, err := bluetoothState()
+		if err != nil {
+			continue
+		}
+		if connected {
+			continue
+		}
+		if time.Since(lastConnect) >= 15*time.Second {
+			lastConnect = time.Now()
+			if tryConnectPaired() {
+				time.Sleep(2 * time.Second)
+				continue
+			}
+		}
+		if !discoverable && time.Since(lastWindow) >= 8*time.Second {
+			if err := openBluetoothPairingLocal(); err != nil {
+				log.Printf("watch: pairing window request failed: %v", err)
+			} else {
+				lastWindow = time.Now()
+				log.Printf("watch: local pairing window requested")
+			}
+		}
+	}
 }
 
 func readEvents(out chan<- int32) {
@@ -223,6 +371,7 @@ func main() {
 	go readEvents(events)
 
 	client := &http.Client{Timeout: 3 * time.Second}
+	go maintainBluetooth()
 	state := volumeState{lastSent: -1}
 	ticker := time.NewTicker(tickInterval)
 	defer ticker.Stop()
